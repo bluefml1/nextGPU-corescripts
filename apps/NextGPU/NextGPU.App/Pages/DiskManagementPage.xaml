@@ -15,7 +15,7 @@
                 <StackPanel>
                     <TextBlock Text="Step 2 — Shrink and Allocate Space" Style="{StaticResource SectionTitleText}"/>
                     <TextBlock Style="{StaticResource PageSubtitleText}" Margin="0,0,0,14"
-                               Text="Shrink a source volume (e.g. C:), then extend Z: or create a new drive letter."/>
+                               Text="Shrink a source volume and create Z: when you need a data drive. Machines that keep games on C: can lock C: instead — no Z: partition."/>
                     <StackPanel x:Name="PartitionPanel"/>
                 </StackPanel>
             </Border>

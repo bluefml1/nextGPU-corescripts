@@ -184,6 +184,16 @@ After a successful shrink/extend/create, the script applies data-drive ACLs on t
 
 Disk prep may run before **nextGPU** exists; the **NextGPURestricted** group is created at ACL time if missing.
 
+### Machines that do not use Z:
+
+From **Disk Management** → **Lock C: for rental (no Z: needed)**:
+
+```bat
+scripts\maintenance\Create-Z-Partition.ps1 -RentalAclSystemDrive
+```
+
+This does not shrink `C:` or create a partition. It denies delete for **NextGPURestricted** on the system drive. Windows, Program Files, and ProgramData are not ACL-reset. `C:\Users\nextGPU` stays writable so the session can run. Sign **nextGPU** out and back in after it finishes. Put games on `C:` only when you accept that layout; a separate `Z:` is still the usual place for game data.
+
 ### Expected layout after disk prep
 
 

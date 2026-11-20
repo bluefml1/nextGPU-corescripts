@@ -56,6 +56,11 @@
                     <TextBlock Text="COMPUTER NAME" Style="{StaticResource LabelCaptionText}"/>
                     <TextBox x:Name="ComputerNameBox" Margin="0,0,0,14"/>
 
+                    <TextBlock Text="TURN SERVER" Style="{StaticResource LabelCaptionText}"/>
+                    <TextBox x:Name="TurnServerBox" Margin="0,0,0,4"/>
+                    <TextBlock Text="e.g. turn-sg-01 (adds .next-gpu.com) or a full host name. Used by Moonlight for STUN/TURN on every update and repair."
+                               Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
                     <TextBlock Text="ORIGINAL PRICE" Style="{StaticResource LabelCaptionText}"/>
                     <Grid Margin="0,0,0,14">
                         <TextBox x:Name="PriceBox"/>

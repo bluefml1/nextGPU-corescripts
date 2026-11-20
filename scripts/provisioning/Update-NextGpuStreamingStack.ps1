@@ -642,10 +642,41 @@ function Test-SunshineUpdateNeeded {
     return @{ Needed = ($local -ne $remote); Remote = $remote }
 }
 
+function Assert-TurnServerConfigured {
+    param([string]$RepoRootPath)
+    . (Join-Path $PSScriptRoot 'MachineProfile.ps1')
+    $saved = Get-NextGpuTurnServer -RepoRoot $RepoRootPath
+    if ([string]::IsNullOrWhiteSpace($saved)) {
+        throw 'TURN server not set. Run scripts\provisioning\Set-MoonlightTurnServer.ps1 -TurnServer <name> before updating or repairing.'
+    }
+    Write-StackLog "[*] TURN server (machine-profile.json): $saved"
+}
+
+function Invoke-MoonlightTurnServerApply {
+    param(
+        [string]$RepoRootPath,
+        [switch]$NoRestart
+    )
+    $turnPs1 = Join-Path $PSScriptRoot 'Set-MoonlightTurnServer.ps1'
+    if (-not (Test-Path -LiteralPath $turnPs1)) {
+        throw "Set-MoonlightTurnServer.ps1 not found: $turnPs1"
+    }
+    $turnArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $turnPs1, '-RepoRoot', $RepoRootPath)
+    if ($NoRestart) { $turnArgs += '-NoRestart' }
+    & powershell.exe @turnArgs
+    $turnExit = $LASTEXITCODE
+    if ($turnExit -eq 2) {
+        throw 'TURN server not set. Run scripts\provisioning\Set-MoonlightTurnServer.ps1 -TurnServer <name>.'
+    }
+    if ($turnExit -ne 0) {
+        throw "Set-MoonlightTurnServer.ps1 failed with exit code $turnExit."
+    }
+}
+
 function Set-MoonlightConfigJson {
     param(
-        [string]$MoonlightDir,
-        [string]$MachineName
+        [string]$RepoRootPath,
+        [string]$MoonlightDir
     )
     $configPath = Join-Path $MoonlightDir 'server\config.json'
     $serverDir = Split-Path $configPath -Parent
@@ -658,21 +689,9 @@ function Set-MoonlightConfigJson {
 
     Write-StackLog '[*] Downloading Moonlight config.json...'
     Invoke-DownloadFile -Url $script:MoonlightConfigUrl -Destination $configPath
-
-    if (-not [string]::IsNullOrWhiteSpace($MachineName)) {
-        $normalized = $MachineName.Trim().ToLowerInvariant()
-        $content = [System.IO.File]::ReadAllText($configPath)
-        if ($content -match '\{\{computer_name\}\}') {
-            $content = $content -replace '\{\{computer_name\}\}', $normalized
-            [System.IO.File]::WriteAllText($configPath, $content, [Text.UTF8Encoding]::new($false))
-            Write-StackLog "[+] config.json substitution: computer_name=$normalized"
-        }
-    }
-
-    if ([System.IO.File]::ReadAllText($configPath) -match '\{\{computer_name\}\}') {
-        throw 'config.json still contains {{computer_name}} placeholder.'
-    }
     Assert-DownloadedJsonFile -Path $configPath -Label 'Moonlight config.json'
+
+    Invoke-MoonlightTurnServerApply -RepoRootPath $RepoRootPath -NoRestart
 }
 
 function Install-MoonlightService {
@@ -698,7 +717,7 @@ function Install-MoonlightService {
         Start-Sleep -Seconds 2
     }
 
-    Set-MoonlightConfigJson -MoonlightDir $MoonlightDir -MachineName $MachineName
+    Set-MoonlightConfigJson -RepoRootPath $RepoRootPath -MoonlightDir $MoonlightDir
 
     $webServer = Join-Path $MoonlightDir 'web-server.exe'
     if (-not (Test-Path -LiteralPath $webServer)) {
@@ -1113,6 +1132,8 @@ Write-StackLog '=== Update-NextGpuStreamingStack started ==='
 Write-StackLog "Repo root: $repo"
 Write-StackLog "SunshineMode=$SunshineMode MoonlightMode=$MoonlightMode"
 
+Assert-TurnServerConfigured -RepoRootPath $repo
+
 $sunshineCheck = Test-SunshineUpdateNeeded -RepoRootPath $repo -Mode $SunshineMode
 if ($sunshineCheck.Needed) {
     Invoke-SunshineReinstall -RepoRootPath $repo -RemoteVersion $sunshineCheck.Remote
@@ -1145,5 +1166,8 @@ if ($shouldPair) {
 else {
     Write-StackLog '[*] Skipping Moonlight pairing (no stack updates, already paired, or SkipPairing).'
 }
+
+Write-StackLog '[*] Ensuring Moonlight config.json uses the saved TURN server...'
+Invoke-MoonlightTurnServerApply -RepoRootPath $repo
 
 Write-StackLog '=== Update-NextGpuStreamingStack finished ==='

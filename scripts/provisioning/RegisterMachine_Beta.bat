@@ -148,6 +148,11 @@ if "%API_KEY%"=="" (echo ERROR: API Key cannot be empty! & goto input_api_key)
 set /p "COMPUTER_NAME_CUSTOM=Enter Computer Name (e.g., GPU-RENTAL-01): "
 if "%COMPUTER_NAME_CUSTOM%"=="" (echo ERROR: Computer Name cannot be empty! & goto input_computer_name)
 
+:input_turn_server
+set "TURN_SERVER="
+set /p "TURN_SERVER=Enter TURN Server (e.g., turn-sg-01 or turn.example.com): "
+if "%TURN_SERVER%"=="" (echo ERROR: TURN Server cannot be empty! & goto input_turn_server)
+
 :input_price
 set /p "PRICE=Enter Original Price (e.g., 10.99): "
 if "%PRICE%"=="" (echo ERROR: Price cannot be empty! & goto input_price)
@@ -181,6 +186,7 @@ if "!ENABLE_VDD!"=="1" (echo - VDD/VAD: enabled) else (echo - VDD/VAD: disabled)
 echo - API Token: %CF_API_TOKEN:~0,10%...
 echo - Account ID: %ACCOUNT_ID%
 echo - Price: $%PRICE%
+echo - TURN server: !TURN_SERVER!
 if defined VENDOR_ID if not "!VENDOR_ID!"=="" (echo - Vendor ID: !VENDOR_ID!) else (echo - Vendor ID: ^(not set^))
 if defined VENDOR_ID if not "!VENDOR_ID!"=="" (
     if defined VENDOR_ACCOUNT if not "!VENDOR_ACCOUNT!"=="" (echo - Vendor account: !VENDOR_ACCOUNT!) else (echo - Vendor account: ^(not set^))
@@ -207,6 +213,15 @@ if not defined COMPUTER_NAME_LOWER (
     pause
     exit /b 1
 )
+set "TURN_SERVER_RAW=!TURN_SERVER!"
+set "TURN_SERVER="
+for /f "delims=" %%A in ('powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -Command ". '%PROVISIONING_DIR%\MachineProfile.ps1'; try { ConvertTo-NextGpuTurnHost -Value $env:TURN_SERVER_RAW } catch { '' }"') do set "TURN_SERVER=%%A"
+if not defined TURN_SERVER (
+    echo ERROR: Invalid TURN Server "!TURN_SERVER_RAW!". Use a name like turn-sg-01 or a host like turn.example.com.
+    pause
+    exit /b 1
+)
+echo [*] TURN server: !TURN_SERVER!
 :: ===================================================================
 :: WMI / WMIC probe (install WMIC only when image supports it; CIM fallback)
 :: ===================================================================
@@ -463,9 +478,9 @@ if !errorlevel! neq 0 (
     powershell -Command "try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;$ProgressPreference='SilentlyContinue';Invoke-WebRequest -Uri 'https://github.com/Nguyenanvu202/bongsenvang-config/raw/refs/heads/main/config.json' -OutFile '%MOONLIGHT_DIR%\server\config.json' -UseBasicParsing}catch{}"
 )
 set "CONFIG_PATH=%MOONLIGHT_DIR%\server\config.json"
-if exist "%CONFIG_PATH%" (
-    powershell -NoLogo -NoProfile -Command "$cfg='%CONFIG_PATH%';$name='%COMPUTER_NAME_LOWER%';try{$c=Get-Content -Raw $cfg;$c=$c -replace '\{\{computer_name\}\}',$name;$enc=New-Object System.Text.UTF8Encoding $false;[System.IO.File]::WriteAllText($cfg,$c,$enc)}catch{}"
-)
+if not exist "%CONFIG_PATH%" (echo ERROR: Failed to download Moonlight config.json. & pause & exit /b 1)
+powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PROVISIONING_DIR%\Set-MoonlightTurnServer.ps1" -RepoRoot "%SCRIPT_DIR%" -TurnServer "!TURN_SERVER!" -NoRestart
+if !errorlevel! neq 0 (echo ERROR: Failed to apply TURN server !TURN_SERVER! to config.json. & pause & exit /b 1)
 
 "%NSSM_EXE%" install %MOONLIGHT_SERVICE% "%MOONLIGHT_DIR%\web-server.exe" || (echo ERROR: Failed to install Moonlight service. & pause & exit /b 1)
 "%NSSM_EXE%" set %MOONLIGHT_SERVICE% AppDirectory "%MOONLIGHT_DIR%" >nul

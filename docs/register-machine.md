@@ -34,7 +34,7 @@ Alternatively, open the NextGPU app (`NextGPU.bat`) and use **Register Machine**
 | `/NoVdd` | Skip VDD/VAD (physical-monitor hosts) without asking |
 | `/UiConfig` | Read inputs from `logs\register-machine-ui-config.json` (written by the NextGPU app) instead of prompting |
 
-The VDD choice is saved to `machine-profile.json` at the repo root and reused by later scripts (post-Sunshine setup, updates, repair).
+The VDD choice and the TURN server are saved to `machine-profile.json` at the repo root and reused by later scripts (post-Sunshine setup, updates, repair).
 
 ---
 
@@ -48,7 +48,8 @@ During setup, `RegisterMachine_Beta.bat` asks for:
 | **Cloudflare API Token** | Create/manage tunnels and DNS for `next-gpu.com` |
 | **Cloudflare Account ID** | Account that owns the tunnel |
 | **API Key** | `x-api-key` header for the register-machine Lambda |
-| **Computer Name** | Display name for the rental node (e.g. `GPU-RENTAL-01`); also used in Moonlight `config.json` (lowercased) |
+| **Computer Name** | Display name for the rental node (e.g. `GPU-RENTAL-01`) |
+| **TURN Server** | STUN/TURN host for Moonlight Web `config.json`. A bare name (`turn-sg-01`) becomes `turn-sg-01.next-gpu.com`; a full host (`turn.example.com`) is used as-is. Saved to `machine-profile.json` (`turn.server`) |
 | **Original Price** | Listing price sent to the backend (e.g. `10.99`) |
 | **Vendor ID** *(optional)* | If set, sent as `vendor_id` in the `registerMachine` JSON payload and marks the host as a vendor host; press Enter to omit |
 | **Change admin username to NextGPU-Authority? [Y/N]** | Some machines cannot rename the local admin; answer **N** to leave it unchanged |
@@ -111,7 +112,7 @@ The root launcher delegates to `scripts/provisioning/RegisterMachine_Beta.bat`. 
 ### Phase 0 — Privileges and configuration
 
 1. **Administrator check** — Uses `fltmc`; if not admin, relaunches via PowerShell `Start-Process ... -Verb RunAs` with marker `__elevated__` (and keeps `/UiConfig` if it was passed).
-2. **Configuration** — Either interactive prompts or `/UiConfig` (via `Import-RegisterMachineConfig.ps1`; the UI config file is deleted after it is read). The VDD choice is persisted with `MachineProfile.ps1` → `machine-profile.json`. Computer name is lowercased for Moonlight config substitution (`{{computer_name}}`).
+2. **Configuration** — Either interactive prompts or `/UiConfig` (via `Import-RegisterMachineConfig.ps1`; the UI config file is deleted after it is read). The VDD choice and TURN server are persisted with `MachineProfile.ps1` → `machine-profile.json`. The TURN server is normalized (lowercased, `turn:`/`stun:` prefix and port stripped, `.next-gpu.com` added to bare names).
 3. **WMI / CIM probe** — Runs `scripts/provisioning/Ensure-WmiSupport.ps1` (log: `logs/wmi-probe.log`). On failure, setup exits. If WMIC is missing, inventory still uses PowerShell CIM.
 
 ### Phase 1 — Virtual display and audio (pre-streaming)
@@ -147,7 +148,7 @@ The root launcher delegates to `scripts/provisioning/RegisterMachine_Beta.bat`. 
 9. **[3/8] Moonlight Web**
    - Stops/removes the existing `moonlight-web` service if present.
    - Downloads `moonlight-theme.zip` from [nextGPU-moonlight releases](https://github.com/bluefml1/nextGPU-moonlight/releases/latest) → `moonlight-web\`.
-   - Downloads `server\config.json` and replaces `{{computer_name}}` with the lowercased custom name.
+   - Downloads `server\config.json` and sets `webrtc.ice_servers[0].urls` to `stun:<turn>:3478` / `turn:<turn>:3478` via `Set-MoonlightTurnServer.ps1`.
    - Registers Windows service **`moonlight-web`** via NSSM (auto-start; logs `logs/moonlight-web.log`, `logs/moonlight-web-error.log`).
    - Verifies `http://127.0.0.1:8080/api/serverinfo`; on failure, installs VC++ and restarts the service once.
 
@@ -301,6 +302,7 @@ Runs **once per trigger** (at boot and every **1 minute**, as SYSTEM), after net
 | `moonlight-web` service | `net start`; full repair if it stays down |
 | `http://127.0.0.1:8080` returns 200 | Full repair |
 | Sunshine credentials + Moonlight pairing (`Test-StreamingCredentials.ps1`) | `Restore-SunshineCredentials.ps1` and/or re-pair only (`Run-StreamingStackUpdate.bat Skip Skip ForcePairing`) |
+| Moonlight TURN server (`Set-MoonlightTurnServer.ps1`) | Rewrites `config.json` and restarts `moonlight-web` if the TURN host drifted; if no TURN server is saved, marks `error` and stays unresolved (no reinstall) |
 
 **Full repair** runs `scripts/runtime/Run-StreamingStackUpdate.bat ForceReinstall ForceReinstall ForcePairing` → `Update-NextGpuStreamingStack.ps1`.
 
@@ -313,11 +315,25 @@ Logs: `logs/auto-repair.log`, `logs/auto-repair-error.log`.
 Run once (EndSession / vendor path, or manually). Logs to `logs/checking-update.log`.
 
 1. Repairs/reads `domain.txt`, sets status `updating` (flag + `updateStatus`).
-2. Runs `Run-StreamingStackUpdate.bat CheckUpdate CheckUpdate` (update Sunshine/Moonlight only when versions differ, re-pair after update).
+2. Runs `Run-StreamingStackUpdate.bat CheckUpdate CheckUpdate` (update Sunshine/Moonlight only when versions differ, re-pair after update, then re-apply the saved TURN server to `config.json`). Fails with `update_fail` before touching anything if no TURN server is saved.
 3. Result:
    - Success, non-vendor host → `online`.
    - Success, vendor host → calls `onDemandGPUHost` shutdown and leaves status `updating` (cleared at next boot by `nextGPU-EndSessionRecoveryStartup`).
    - Failure → `update_fail` (no shutdown call).
+
+### TURN server (`scripts/provisioning/Set-MoonlightTurnServer.ps1`)
+
+Moonlight Web's `server\config.json` gets its STUN/TURN host from `machine-profile.json` (`turn.server`), not from the computer name. RegisterMachine saves it from the **TURN Server** field; `Update-NextGpuStreamingStack.ps1` (update and repair) and auto-repair re-apply it on every run.
+
+Set or change it on an already-registered host (saves to `machine-profile.json`, rewrites `config.json`, restarts `moonlight-web`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\provisioning\Set-MoonlightTurnServer.ps1 -TurnServer turn-sg-01
+```
+
+Exit codes: `0` OK, `2` TURN server not set, `1` other error.
+
+**Rollout:** updates and repairs fail when no TURN server is saved. Run the command above on every existing host before pulling this change, otherwise `checking-update` reports `update_fail` and auto-repair marks the host `error`.
 
 ### Shared streaming stack (`Update-NextGpuStreamingStack.ps1`)
 
@@ -416,7 +432,7 @@ nextGPU-corescripts/
 ├── assets/
 │   └── nextgputobu.jpeg          # Wallpaper source
 ├── domain.txt                    # Created at end of setup (identity; required for heartbeat)
-├── machine-profile.json          # Per-machine settings (VDD enabled/disabled)
+├── machine-profile.json          # Per-machine settings (VDD enabled/disabled, TURN server)
 ├── logs/                         # Generated repo logs
 │   ├── register_api_log.txt
 │   ├── setup_log_YYYYMMDD.txt

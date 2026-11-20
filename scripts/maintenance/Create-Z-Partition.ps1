@@ -4,6 +4,7 @@
 .SYNOPSIS
     Shrink a source volume and extend an existing target or create a new partition;
     or re-apply rental ACLs on an existing data drive (-RentalAclOnly).
+    -RentalAclSystemDrive locks the OS drive (C:) without creating Z:.
 .DESCRIPTION
     Choose source drive (e.g. C:), size to take (GB), then either:
     - Extend an existing volume on the same disk (e.g. shrink C:, add to existing Z:)
@@ -12,6 +13,8 @@
     After extend/create (and with -RentalAclOnly), applies Users RX + NextGPURestricted
     deny-delete on the volume root, then icacls /reset /T on every top-level folder
     so Steam/Playnite inherit the same lockdown as other game folders.
+    -RentalAclSystemDrive does not /reset Windows. It denies delete for NextGPURestricted
+    on C: and leaves C:\Users\nextGPU writable.
 #>
 [CmdletBinding()]
 param(
@@ -21,7 +24,9 @@ param(
     [string]$TargetMode = '',
     [int]$NewPartitionSizeGB = 0,
     # Re-apply Users RX + NextGPURestricted deny-delete on an existing data volume (no shrink).
-    [switch]$RentalAclOnly
+    [switch]$RentalAclOnly,
+    # Lock the system drive for rental without creating Z: and without /reset of Windows.
+    [switch]$RentalAclSystemDrive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -261,13 +266,112 @@ function Resolve-ShrinkSizeGb {
     throw ('Cancelled: requested {0} GB but max shrinkable is {1} GB.' -f $RequestedGb, $max)
 }
 
-function Set-NextGpuDataDriveRentalAcl {
+function Enable-NextGpuRestrictedGroupForAcl {
+    $ensurePs1 = Join-Path $PSScriptRoot '..\provisioning\Ensure-NextGpuRestrictedGroup.ps1'
+    if (-not (Test-Path -LiteralPath $ensurePs1)) {
+        Write-Warning "Ensure-NextGpuRestrictedGroup.ps1 not found; deny ACE may fail if group is missing."
+        return
+    }
+
+    . $ensurePs1
+    $added = Ensure-NextGpuRestrictedGroupMembership
+    if (-not $added) {
+        $null = Ensure-NextGpuRestrictedGroupMembership -CreateGroupOnly
+        Write-Warning "nextGPU is not in NextGPURestricted yet. Deny ACEs apply after RegisterMachine adds the account. Sign out and back in once."
+        return
+    }
+
+    Write-Host "[*] If nextGPU is signed in, sign out and back in so NextGPURestricted is in the logon token." -ForegroundColor Yellow
+}
+
+function Set-NextGpuFolderRentalAcl {
     <#
     .SYNOPSIS
-        Lock down a data volume for rental use.
-        BUILTIN\Users: read/execute; NextGPURestricted: deny delete.
-        Root get explicit (OI)(CI) ACEs; then every top-level folder is /reset /T
-        so Steam, Playnite, Garena, etc. all inherit Users RX (no leftover Users Full).
+        Users read/execute and NextGPURestricted deny-delete on one folder.
+        With -ResetChildren, each child is icacls /reset /T so explicit Users Full is removed.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string]$FolderPath,
+        [switch]$ResetChildren
+    )
+
+    $usersGroup = 'Users'
+    $restrictedGroup = 'NextGPURestricted'
+    $ok = $true
+
+    & icacls.exe $FolderPath /inheritance:d 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { $ok = $false }
+
+    & icacls.exe $FolderPath /remove:g $usersGroup 2>&1 | Out-Null
+
+    & icacls.exe $FolderPath /grant:r "${usersGroup}:(OI)(CI)(RX)" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { $ok = $false }
+
+    & icacls.exe $FolderPath /remove:d $restrictedGroup 2>&1 | Out-Null
+
+    & icacls.exe $FolderPath /deny "${restrictedGroup}:(OI)(CI)(DE,DC)" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { $ok = $false }
+
+    if (-not $ResetChildren) { return $ok }
+
+    $children = @(Get-ChildItem -LiteralPath $FolderPath -Force -ErrorAction SilentlyContinue |
+        Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    foreach ($item in $children) {
+        $path = $item.FullName
+        Write-Host ("    reset: $path") -ForegroundColor DarkGray
+        & icacls.exe $path /reset /T /C /Q 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "icacls /reset reported errors on $path (some files may be locked; continued)."
+            $ok = $false
+        }
+    }
+    return $ok
+}
+
+function Add-NextGpuRestrictedDenyTree {
+    <#
+    .SYNOPSIS
+        Stamp NextGPURestricted deny-delete onto an existing tree without /reset.
+        /T covers folders that disabled inheritance (Steam under Program Files).
+        Does not remove SYSTEM, TrustedInstaller, or Administrators ACEs.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) { return $true }
+
+    Write-Host ("    deny-delete: $Path") -ForegroundColor DarkGray
+    $restrictedGroup = 'NextGPURestricted'
+    & icacls.exe $Path /remove:d $restrictedGroup /T /C /Q 2>&1 | Out-Null
+    & icacls.exe $Path /deny "${restrictedGroup}:(OI)(CI)(DE,DC)" /T /C /Q 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "icacls deny reported errors on $Path (locked system files are skipped)."
+    }
+    return $true
+}
+
+function Clear-NextGpuRestrictedDenyTree {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Write-Host ("    keep writable: $Path") -ForegroundColor DarkGray
+    # Break inheritance first so the parent deny does not come back, then strip deny on this tree.
+    & icacls.exe $Path /inheritance:d 2>&1 | Out-Null
+    & icacls.exe $Path /remove:d 'NextGPURestricted' /T /C /Q 2>&1 | Out-Null
+}
+
+function Set-NextGpuSystemDriveRentalAcl {
+    <#
+    .SYNOPSIS
+        Stop nextGPU from deleting files on the OS drive without creating Z:.
+        Does not icacls /reset Windows, Program Files, or the user profile.
+        C:\Users\nextGPU stays writable so the session can run.
     #>
     param(
         [Parameter(Mandatory)]
@@ -276,8 +380,113 @@ function Set-NextGpuDataDriveRentalAcl {
 
     $letter = $DriveLetter.Trim().TrimEnd(':').ToUpperInvariant()
     $root = '{0}:\' -f $letter
-    $usersGroup = 'Users'
-    $restrictedGroup = 'NextGPURestricted'
+    $systemLetter = $env:SystemDrive.TrimEnd(':').ToUpperInvariant()
+    if ($letter -ne $systemLetter) {
+        Write-Warning "Set-NextGpuSystemDriveRentalAcl is only for the system drive ($env:SystemDrive)."
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $root)) {
+        Write-Warning "Drive root not found: $root"
+        return $false
+    }
+
+    Enable-NextGpuRestrictedGroupForAcl
+
+    $denyTreeNames = @(
+        'Windows',
+        'Program Files',
+        'Program Files (x86)',
+        'ProgramData',
+        'PerfLogs',
+        'Recovery',
+        'Boot'
+    )
+    $skipNames = @(
+        '$Recycle.Bin',
+        '$WinREAgent',
+        'System Volume Information',
+        'Documents and Settings'
+    )
+
+    Write-Host ('[*] Locking system drive {0} for rental (no Z: required)...' -f $root) -ForegroundColor Cyan
+    $ok = $true
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+
+    try {
+        # Root only. (NP) so the deny does not flow into the nextGPU profile or Windows.
+        # Users lose create-folder on C:\ (closes the CREATOR OWNER delete hole) and keep read/execute.
+        & icacls.exe $root /remove:g 'Users' 2>&1 | Out-Null
+        & icacls.exe $root /grant:r 'Users:(OI)(CI)(RX)' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { $ok = $false }
+
+        & icacls.exe $root /remove:g 'Authenticated Users' 2>&1 | Out-Null
+        & icacls.exe $root /grant:r 'Authenticated Users:(OI)(CI)(RX)' 2>&1 | Out-Null
+
+        & icacls.exe $root /remove:d 'NextGPURestricted' 2>&1 | Out-Null
+        & icacls.exe $root /deny 'NextGPURestricted:(NP)(DE,DC)' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { $ok = $false }
+
+        $children = @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue)
+        foreach ($item in $children) {
+            if (-not $item.PSIsContainer) { continue }
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($skipNames -contains $item.Name) { continue }
+
+            if ($item.Name -eq 'Users') {
+                $public = Join-Path $item.FullName 'Public'
+                if (Test-Path -LiteralPath $public) {
+                    Write-Host ("[*] Locking $public") -ForegroundColor Cyan
+                    if (-not (Set-NextGpuFolderRentalAcl -FolderPath $public -ResetChildren)) { $ok = $false }
+                }
+                Write-Host "[*] Leaving $root\Users\nextGPU writable (profile, AppData, temp)." -ForegroundColor DarkGray
+                continue
+            }
+
+            if ($denyTreeNames -contains $item.Name) {
+                Write-Host ("[*] Deny delete on $($item.FullName) (no ACL reset)") -ForegroundColor Cyan
+                if (-not (Add-NextGpuRestrictedDenyTree -Path $item.FullName)) { $ok = $false }
+                continue
+            }
+
+            Write-Host ("[*] Rental ACL on $($item.FullName)") -ForegroundColor Cyan
+            if (-not (Set-NextGpuFolderRentalAcl -FolderPath $item.FullName -ResetChildren)) { $ok = $false }
+        }
+
+        # Session and servicing still need to create and delete temp files here.
+        Clear-NextGpuRestrictedDenyTree -Path (Join-Path $root 'Windows\Temp')
+        Clear-NextGpuRestrictedDenyTree -Path (Join-Path $root 'ProgramData\nextGPU')
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+
+    if ($ok) {
+        Write-Host ('[OK] System drive {0} locked (NextGPURestricted: deny delete). Profile folder stays writable.' -f $root) -ForegroundColor Green
+    }
+    else {
+        Write-Warning "One or more icacls steps failed on $root (locked system files may need a retry)."
+    }
+    return $ok
+}
+
+function Set-NextGpuDataDriveRentalAcl {
+    <#
+    .SYNOPSIS
+        Lock down a data volume for rental use.
+        BUILTIN\Users: read/execute; NextGPURestricted: deny delete.
+        Root get explicit (OI)(CI) ACEs; then every top-level folder is /reset /T
+        so Steam, Playnite, Garena, etc. all inherit Users RX (no leftover Users Full).
+        The system drive is sent to Set-NextGpuSystemDriveRentalAcl instead.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [string]$DriveLetter
+    )
+
+    $letter = $DriveLetter.Trim().TrimEnd(':').ToUpperInvariant()
+    $root = '{0}:\' -f $letter
+    $systemLetter = $env:SystemDrive.TrimEnd(':').ToUpperInvariant()
     $skipNames = @('$RECYCLE.BIN', 'System Volume Information')
 
     if (-not (Test-Path -LiteralPath $root)) {
@@ -285,14 +494,12 @@ function Set-NextGpuDataDriveRentalAcl {
         return $false
     }
 
-    $ensurePs1 = Join-Path $PSScriptRoot '..\provisioning\Ensure-NextGpuRestrictedGroup.ps1'
-    if (Test-Path -LiteralPath $ensurePs1) {
-        . $ensurePs1
-        $null = Ensure-NextGpuRestrictedGroupMembership -CreateGroupOnly
+    if ($letter -eq $systemLetter) {
+        Write-Host ('[*] {0} is the system drive. Using the safe C: lock instead of a full-tree reset.' -f $root) -ForegroundColor Yellow
+        return (Set-NextGpuSystemDriveRentalAcl -DriveLetter $letter)
     }
-    else {
-        Write-Warning "Ensure-NextGpuRestrictedGroup.ps1 not found; deny ACE may fail if group is missing."
-    }
+
+    Enable-NextGpuRestrictedGroupForAcl
 
     Write-Host ('[*] Applying rental ACLs on {0} ...' -f $root) -ForegroundColor Cyan
 
@@ -301,26 +508,13 @@ function Set-NextGpuDataDriveRentalAcl {
     $ErrorActionPreference = 'Continue'
 
     try {
-        & icacls.exe $root /inheritance:d 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { $ok = $false }
-
-        # Remove may fail when no Users ACE exists yet; continue either way.
-        & icacls.exe $root /remove:g $usersGroup 2>&1 | Out-Null
-
-        & icacls.exe $root /grant:r "${usersGroup}:(OI)(CI)(RX)" 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { $ok = $false }
-
-        # Drop prior deny ACEs so re-apply does not stack duplicates on the root.
-        & icacls.exe $root /remove:d $restrictedGroup 2>&1 | Out-Null
-
-        & icacls.exe $root /deny "${restrictedGroup}:(OI)(CI)(DE,DC)" 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { $ok = $false }
+        if (-not (Set-NextGpuFolderRentalAcl -FolderPath $root)) { $ok = $false }
 
         # Root (OI)(CI) alone does not strip explicit Users:(F) on children (e.g. Steam).
         # Reset each top-level tree so they inherit Users RX + deny delete like Garena/VNG.
         # icacls /C continues past locked files; some Steam locks may still report Access Denied.
         $children = @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue |
-            Where-Object { $skipNames -notcontains $_.Name })
+            Where-Object { $skipNames -notcontains $_.Name -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
         Write-Host ('[*] Forcing inheritance on {0} top-level item(s) under {1} (includes Steam/Playnite)...' -f $children.Count, $root) -ForegroundColor Cyan
         foreach ($item in $children) {
             $path = $item.FullName
@@ -345,6 +539,31 @@ function Set-NextGpuDataDriveRentalAcl {
     return $ok
 }
 
+if ($RentalAclSystemDrive) {
+    $letter = $env:SystemDrive.TrimEnd(':').ToUpperInvariant()
+    $confirm = [System.Windows.Forms.MessageBox]::Show(
+        @(
+            ("Lock {0}: so nextGPU cannot delete files there?" -f $letter),
+            '',
+            'This does not create Z:.',
+            '- Game folders and other non-Windows folders on this drive become read/execute, deny delete.',
+            '- Windows, Program Files, and ProgramData get deny delete. System permissions are not reset.',
+            '- C:\Users\nextGPU stays writable so the desktop, games, and browser still work.',
+            '- If nextGPU is signed in, sign out and back in after this finishes.'
+        ) -join [Environment]::NewLine,
+        'NextGPU Disk Management',
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Warning
+    )
+    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) {
+        Write-Host '[*] Cancelled.' -ForegroundColor Yellow
+        exit 0
+    }
+    $aclOk = Set-NextGpuSystemDriveRentalAcl -DriveLetter $letter
+    if (-not $aclOk) { exit 2 }
+    exit 0
+}
+
 $vols = @(Get-FixedLetterVolumes)
 if ($vols.Count -eq 0) { throw 'No fixed lettered volumes found.' }
 
@@ -365,8 +584,14 @@ if ($RentalAclOnly) {
     }
     if ($inUse -notcontains $letter) { throw "Drive ${letter}: not found." }
     $aclOk = Set-NextGpuDataDriveRentalAcl -DriveLetter $letter
-    Write-Host 'Done. Steam/Playnite/and other folders now inherit Users RX from the volume root.' -ForegroundColor Green
-    Write-Host 'Note: Playnite folder stays volume Users RX. Register elevated Playnite logon (NextGPU-Admin); do not grant nextGPU Modify on Playnite.' -ForegroundColor Yellow
+    $systemLetter = $env:SystemDrive.TrimEnd(':').ToUpperInvariant()
+    if ($letter -eq $systemLetter) {
+        Write-Host 'Done. System drive is locked. C:\Users\nextGPU stays writable. Sign nextGPU out and back in.' -ForegroundColor Green
+    }
+    else {
+        Write-Host 'Done. Steam/Playnite/and other folders now inherit Users RX from the volume root.' -ForegroundColor Green
+        Write-Host 'Note: Playnite folder stays volume Users RX. Register elevated Playnite logon (NextGPU-Admin); do not grant nextGPU Modify on Playnite.' -ForegroundColor Yellow
+    }
     if (-not $aclOk) { exit 2 }
     exit 0
 }

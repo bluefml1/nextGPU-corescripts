@@ -83,6 +83,7 @@ public partial class RegisterMachineDialog : Window
         var accountId = AccountIdBox.Text.Trim();
         var apiKey = ApiKeyBox.Password.Trim();
         var computerName = ComputerNameBox.Text.Trim();
+        var turnServer = TurnServerBox.Text.Trim();
         var priceText = PriceBox.Text.Trim();
         var adminAccount = AdminAccountBox.Text.Trim();
         var vendorId = VendorIdBox.Text.Trim();
@@ -108,6 +109,16 @@ public partial class RegisterMachineDialog : Window
         if (string.IsNullOrWhiteSpace(computerName))
         {
             ShowError("Computer Name is required.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(turnServer))
+        {
+            ShowError("TURN Server is required.");
+            return;
+        }
+        if (turnServer.Any(char.IsWhiteSpace))
+        {
+            ShowError("TURN Server must not contain spaces (e.g. turn-sg-01 or turn.example.com).");
             return;
         }
         if (string.IsNullOrWhiteSpace(priceText))
@@ -154,6 +165,7 @@ public partial class RegisterMachineDialog : Window
             AccountId = accountId,
             ApiKey = apiKey,
             ComputerName = computerName,
+            TurnServer = turnServer,
             Price = priceText,
             VendorId = string.IsNullOrWhiteSpace(vendorId) ? null : vendorId,
             VendorAccount = string.IsNullOrWhiteSpace(vendorId) || string.IsNullOrWhiteSpace(vendorAccount) ? null : vendorAccount,

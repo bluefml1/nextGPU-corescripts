@@ -43,6 +43,7 @@ $cfToken = [string]$config.cfApiToken
 $accountId = [string]$config.accountId
 $apiKey = [string]$config.apiKey
 $computerName = [string]$config.computerName
+$turnServer = if ($null -ne $config.turnServer) { [string]$config.turnServer } else { '' }
 $price = [string]$config.price
 $vendorId = if ($null -ne $config.vendorId) { [string]$config.vendorId } else { '' }
 $vendorAccount = if ($null -ne $config.vendorAccount) { [string]$config.vendorAccount } else { '' }
@@ -58,6 +59,7 @@ $required = @{
     accountId    = $accountId
     apiKey       = $apiKey
     computerName = $computerName
+    turnServer   = $turnServer
     price        = $price
 }
 foreach ($key in $required.Keys) {
@@ -66,6 +68,16 @@ foreach ($key in $required.Keys) {
         exit 1
     }
 }
+
+. (Join-Path $PSScriptRoot 'MachineProfile.ps1')
+try {
+    $turnHost = ConvertTo-NextGpuTurnHost -Value $turnServer
+}
+catch {
+    Write-Error $_.Exception.Message
+    exit 1
+}
+Write-Host "[INFO] TURN server: $turnHost"
 
 # Store admin password securely using DPAPI
 if (-not [string]::IsNullOrWhiteSpace($adminPasswordEncrypted)) {
@@ -157,6 +169,7 @@ $lines = @(
     "set `"VENDOR_ACCOUNT=$(Escape-CmdSetValue $vendorAccount)`"",
     "set `"ADMIN_ACCOUNT_NAME=$(Escape-CmdSetValue $adminAccount)`"",
     "set `"COMPUTER_NAME_LOWER=$(Escape-CmdSetValue $computerLower)`"",
+    "set `"TURN_SERVER=$(Escape-CmdSetValue $turnHost)`"",
     'set "RM_UI_CONFIG=1"'
 )
 

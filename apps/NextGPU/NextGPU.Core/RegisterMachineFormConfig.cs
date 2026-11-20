@@ -20,6 +20,9 @@ public sealed class RegisterMachineFormConfig
     [JsonPropertyName("computerName")]
     public string ComputerName { get; set; } = "";
 
+    [JsonPropertyName("turnServer")]
+    public string TurnServer { get; set; } = "";
+
     [JsonPropertyName("price")]
     public string Price { get; set; } = "";
 
