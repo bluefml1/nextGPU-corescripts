@@ -16,6 +16,7 @@ public partial class MainWindow : Window
         ["Setup Games & Apps"] = "Host setup (sync, layout, push)",
         ["User Experience"] = "Wallpaper and desktop cleanup",
         ["Bypass"] = "NextGPU-Admin, Steam ACL, allowlist elevate, Clean Session",
+        ["Security"] = "Sunshine, Steam user, AppLocker, and pre-session verify",
         ["NextGPU Service"] = "Launcher service status and launch companions",
         ["Sunshine"] = "Streaming host, display binding, and diagnostics",
         ["PlayNite"] = "Playnite setup, allowlist, Sunshine export, and verify",
@@ -40,6 +41,7 @@ public partial class MainWindow : Window
             NavSetupGamesAppsBtn,
             NavUserExperienceBtn,
             NavBypassBtn,
+            NavSecurityBtn,
             NavNextGpuServiceBtn,
             NavSunshineBtn,
             NavPlayniteBtn,
@@ -94,6 +96,9 @@ public partial class MainWindow : Window
 
     private void NavBypass_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new BypassPage(), NavBypassBtn, "Bypass");
+
+    private void NavSecurity_Click(object sender, RoutedEventArgs e) =>
+        NavigateToPage(new SecurityPage(), NavSecurityBtn, "Security");
 
     private void NavNextGpuService_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new NextGPUServicePage(), NavNextGpuServiceBtn, "NextGPU Service");

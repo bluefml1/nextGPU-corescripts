@@ -6,7 +6,6 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Timer = System.Threading.Timer;
 
@@ -25,6 +24,7 @@ public sealed class LaunchPipeServer : IDisposable
 
     private readonly ILogger<LaunchPipeServer> _log;
     private readonly AllowlistService _allowlistService;
+    private readonly ElevatedHelpersService _elevatedHelpers;
     private readonly SessionLauncher _sessionLauncher;
     private readonly ElevatedLauncher _elevatedLauncher;
     private readonly LaunchCompanionService _companionService;
@@ -37,12 +37,14 @@ public sealed class LaunchPipeServer : IDisposable
     public LaunchPipeServer(
         ILogger<LaunchPipeServer> log,
         AllowlistService allowlistService,
+        ElevatedHelpersService elevatedHelpers,
         SessionLauncher sessionLauncher,
         ElevatedLauncher elevatedLauncher,
         LaunchCompanionService companionService)
     {
         _log = log;
         _allowlistService = allowlistService;
+        _elevatedHelpers = elevatedHelpers;
         _sessionLauncher = sessionLauncher;
         _elevatedLauncher = elevatedLauncher;
         _companionService = companionService;
@@ -100,8 +102,8 @@ public sealed class LaunchPipeServer : IDisposable
 
     /// <summary>
     /// Create the pipe with SY + BA + BU via PipeSecurity at create time.
-    /// Post-create SetKernelObjectSecurity previously failed (ACCESS_DENIED) and left
-    /// a default ACL that could block nextGPU (Playnite elevate wrapper).
+    /// Users remain on the ACL so nextGPU / Playnite wrappers can connect; launch
+    /// authorization is enforced by client impersonation + allowlist policy (not ACL alone).
     /// </summary>
     private NamedPipeServerStream CreatePipeServer()
     {
@@ -131,7 +133,7 @@ public sealed class LaunchPipeServer : IDisposable
             BufferSize,
             security);
 
-        _log.LogInformation("Pipe ACL set at create: SYSTEM + Administrators + Users");
+        _log.LogInformation("Pipe ACL set at create: SYSTEM + Administrators + Users (policy auth)");
         return pipe;
     }
 
@@ -139,6 +141,7 @@ public sealed class LaunchPipeServer : IDisposable
     {
         try
         {
+            // Read first so ImpersonateNamedPipeClient has client traffic on the pipe.
             uint length = ReadUInt32(pipe);
             if (length == 0 || length > BufferSize)
             {
@@ -155,8 +158,10 @@ public sealed class LaunchPipeServer : IDisposable
                 totalRead += read;
             }
 
+            var caller = ResolveCaller(pipe);
+
             string json = Encoding.UTF8.GetString(buffer, 0, totalRead);
-            _log.LogDebug("Received: {Json}", json);
+            _log.LogDebug("Received from {Caller}: {Json}", caller.Name, json);
 
             var request = JsonSerializer.Deserialize<PipeRequest>(json, JsonOptions);
             if (request == null)
@@ -165,7 +170,7 @@ public sealed class LaunchPipeServer : IDisposable
                 return;
             }
 
-            var response = ProcessRequest(request);
+            var response = ProcessRequest(request, caller);
             SendResponse(pipe, response);
         }
         catch (Exception ex)
@@ -178,95 +183,109 @@ public sealed class LaunchPipeServer : IDisposable
         }
     }
 
-    private PipeResponse ProcessRequest(PipeRequest request)
+    private CallerAuth ResolveCaller(NamedPipeServerStream pipe)
+    {
+        WindowsIdentity? clientId = null;
+        try
+        {
+            pipe.RunAsClient(() =>
+            {
+                using var current = WindowsIdentity.GetCurrent();
+                clientId = (WindowsIdentity)current.Clone();
+            });
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Pipe client impersonation failed; treating as unprivileged");
+            return new CallerAuth(IsPrivileged: false, Name: "(unknown)");
+        }
+
+        if (clientId == null)
+            return new CallerAuth(IsPrivileged: false, Name: "(unknown)");
+
+        using (clientId)
+        {
+            string name = clientId.Name ?? "(unknown)";
+            bool isSystem = clientId.User?.IsWellKnown(WellKnownSidType.LocalSystemSid) == true;
+            bool isAdmin = new WindowsPrincipal(clientId).IsInRole(WindowsBuiltInRole.Administrator);
+            bool privileged = isSystem || isAdmin;
+            _log.LogDebug(
+                "Pipe caller {Name} privileged={Privileged} system={System} admin={Admin}",
+                name, privileged, isSystem, isAdmin);
+            return new CallerAuth(privileged, name);
+        }
+    }
+
+    private PipeResponse ProcessRequest(PipeRequest request, CallerAuth caller)
     {
         if (request.Version != 1)
             return new PipeResponse { Version = 1, Ok = false, Error = "unsupported protocol version" };
 
         if (request.Op == "ping")
         {
-            _log.LogDebug("Ping received");
+            _log.LogDebug("Ping received from {Caller}", caller.Name);
             return new PipeResponse { Version = 1, Ok = true };
         }
 
         if (request.Op == "launch" || request.Op == "launch-elevated")
         {
-            return HandleLaunch(request);
+            return HandleLaunch(request, caller);
         }
 
         return new PipeResponse { Version = 1, Ok = false, Error = $"unknown op: {request.Op}" };
     }
 
-    private PipeResponse HandleLaunch(PipeRequest request)
+    private PipeResponse HandleLaunch(PipeRequest request, CallerAuth caller)
     {
-        // Temporary / explicit exe override (e.g. Level Up smoke test) bypasses allowlist path.
         ResolvedApp? app;
-        int appId = request.AppID ?? 0;
-        if (!string.IsNullOrWhiteSpace(request.Exe))
+        int appId = request.AppID is int id && id != 0 ? id : 0;
+
+        if (caller.IsPrivileged)
         {
-            string exe = request.Exe.Trim();
-            string workingDir = string.IsNullOrWhiteSpace(request.WorkingDir)
-                ? (Path.GetDirectoryName(exe) ?? "")
-                : request.WorkingDir.Trim();
-            app = new ResolvedApp
-            {
-                Exe = exe,
-                Args = request.Args ?? "",
-                WorkingDir = workingDir,
-                RunAsAdmin = request.Op == "launch-elevated"
-            };
-            _log.LogInformation("Launch override exe={Exe} workingDir={Dir}", app.Exe, app.WorkingDir);
+            var privileged = ResolvePrivilegedLaunch(request, appId);
+            if (privileged.EarlyResponse != null)
+                return privileged.EarlyResponse;
+            if (!privileged.Ok)
+                return privileged.ErrorResponse!;
+            app = privileged.App!;
+            appId = privileged.AppId;
         }
         else
         {
-            if (request.AppID == null)
-                return new PipeResponse { Version = 1, Ok = false, Error = "appID required" };
+            var restricted = ResolveRestrictedLaunch(request, appId);
+            if (restricted.EarlyResponse != null)
+                return restricted.EarlyResponse;
+            if (!restricted.Ok)
+                return restricted.ErrorResponse!;
+            app = restricted.App!;
+            appId = restricted.AppId;
 
-            appId = request.AppID.Value;
-
-            lock (_dedupLock)
+            if (!SessionAppIdGate.Allows(appId, out string? gateError))
             {
-                if (_dedupWindow.TryGetValue(appId, out var existing) &&
-                    (DateTime.UtcNow - existing.Time).TotalSeconds < 5)
-                {
-                    _log.LogInformation("Dedup hit for appID {AppId}, returning existing PID {Pid}", appId, existing.Pid);
-                    return new PipeResponse { Version = 1, Ok = true, Pid = existing.Pid };
-                }
-            }
-
-            app = _allowlistService.Map(appId);
-            if (app == null)
-            {
-                _log.LogWarning("AppID {AppId} not found in allowlist", appId);
-                return new PipeResponse { Version = 1, Ok = false, Error = $"appID {appId} not found" };
-            }
-
-            if (!string.IsNullOrEmpty(request.Args))
-            {
-                app = new ResolvedApp
-                {
-                    Exe = app.Exe,
-                    Args = request.Args,
-                    WorkingDir = string.IsNullOrEmpty(request.WorkingDir) ? app.WorkingDir : request.WorkingDir,
-                    Kind = app.Kind,
-                    RunAsAdmin = app.RunAsAdmin
-                };
-            }
-            else if (!string.IsNullOrEmpty(request.WorkingDir))
-            {
-                app = new ResolvedApp
-                {
-                    Exe = app.Exe,
-                    Args = app.Args,
-                    WorkingDir = request.WorkingDir,
-                    Kind = app.Kind,
-                    RunAsAdmin = app.RunAsAdmin
-                };
+                _log.LogWarning("Session AppID gate denied appID={AppId} exe={Exe}: {Error}", appId, app.Exe, gateError);
+                return new PipeResponse { Version = 1, Ok = false, Error = gateError ?? "session AppID denied" };
             }
         }
 
         LaunchResult result;
-        bool wantsElevated = request.Op == "launch-elevated" || app.RunAsAdmin;
+        bool wantsElevated = caller.IsPrivileged
+            ? (request.Op == "launch-elevated" || app.RunAsAdmin)
+            : app.RunAsAdmin;
+
+        if (!caller.IsPrivileged &&
+            string.Equals(request.Op, "launch-elevated", StringComparison.OrdinalIgnoreCase) &&
+            !app.RunAsAdmin)
+        {
+            _log.LogWarning(
+                "Denied force-elevate for non-privileged {Caller}: exe={Exe} is not RunAsAdmin",
+                caller.Name, app.Exe);
+            return new PipeResponse
+            {
+                Version = 1,
+                Ok = false,
+                Error = "elevation denied: allowlisted app is not marked @ADMIN / runAsAdmin"
+            };
+        }
 
         if (wantsElevated)
         {
@@ -291,6 +310,122 @@ public sealed class LaunchPipeServer : IDisposable
         }
 
         return new PipeResponse { Version = 1, Ok = false, Error = result.Error };
+    }
+
+    private LaunchResolveResult ResolvePrivilegedLaunch(PipeRequest request, int appId)
+    {
+        if (!string.IsNullOrWhiteSpace(request.Exe))
+        {
+            string exe = request.Exe.Trim();
+            string workingDir = string.IsNullOrWhiteSpace(request.WorkingDir)
+                ? (Path.GetDirectoryName(exe) ?? "")
+                : request.WorkingDir.Trim();
+            var app = new ResolvedApp
+            {
+                Exe = exe,
+                Args = request.Args ?? "",
+                WorkingDir = workingDir,
+                RunAsAdmin = request.Op == "launch-elevated"
+            };
+            _log.LogInformation("Privileged launch override exe={Exe} workingDir={Dir}", app.Exe, app.WorkingDir);
+            return LaunchResolveResult.Success(app, appId);
+        }
+
+        if (request.AppID == null)
+            return LaunchResolveResult.Fail("appID required");
+
+        appId = request.AppID.Value;
+        var dedup = TryDedup(appId);
+        if (dedup != null)
+            return LaunchResolveResult.Early(dedup);
+
+        var mapped = _allowlistService.Map(appId);
+        if (mapped == null)
+        {
+            _log.LogWarning("AppID {AppId} not found in allowlist", appId);
+            return LaunchResolveResult.Fail($"appID {appId} not found");
+        }
+
+        // Privileged callers may still override Args / WorkingDir (smoke / operator tooling).
+        if (!string.IsNullOrEmpty(request.Args) || !string.IsNullOrEmpty(request.WorkingDir))
+        {
+            mapped = new ResolvedApp
+            {
+                Exe = mapped.Exe,
+                Args = !string.IsNullOrEmpty(request.Args) ? request.Args : mapped.Args,
+                WorkingDir = !string.IsNullOrEmpty(request.WorkingDir) ? request.WorkingDir : mapped.WorkingDir,
+                Kind = mapped.Kind,
+                RunAsAdmin = mapped.RunAsAdmin
+            };
+        }
+
+        return LaunchResolveResult.Success(mapped, appId);
+    }
+
+    private LaunchResolveResult ResolveRestrictedLaunch(PipeRequest request, int appId)
+    {
+        // Prefer AppID when non-zero; ignore client Args / WorkingDir (F-03).
+        if (request.AppID is int reqId && reqId != 0)
+        {
+            appId = reqId;
+            var dedup = TryDedup(appId);
+            if (dedup != null)
+                return LaunchResolveResult.Early(dedup);
+
+            var mapped = _allowlistService.Map(appId);
+            if (mapped == null)
+            {
+                _log.LogWarning("AppID {AppId} not found in allowlist (restricted caller)", appId);
+                return LaunchResolveResult.Fail($"appID {appId} not found");
+            }
+
+            if (!string.IsNullOrEmpty(request.Args) || !string.IsNullOrEmpty(request.WorkingDir))
+            {
+                _log.LogInformation(
+                    "Ignoring client Args/WorkingDir override for restricted caller appID={AppId}",
+                    appId);
+            }
+
+            return LaunchResolveResult.Success(mapped, appId);
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Exe))
+            return LaunchResolveResult.Fail("appID or allowlisted exe required");
+
+        string exe = request.Exe.Trim();
+        string args = request.Args ?? "";
+
+        var matched = _allowlistService.TryMapByLaunch(exe, args)
+                      ?? _elevatedHelpers.TryMap(exe, args);
+
+        if (matched == null)
+        {
+            _log.LogWarning(
+                "Denied exe override for restricted caller: exe={Exe} args={Args} (not on allowlist/helpers)",
+                exe, args);
+            return LaunchResolveResult.Fail(
+                "exe not allowlisted: use a Sunshine AppID or an exact allowlisted/helper exe+args");
+        }
+
+        _log.LogInformation(
+            "Restricted launch matched allowlist/helper exe={Exe} runAsAdmin={Admin}",
+            matched.Exe, matched.RunAsAdmin);
+        return LaunchResolveResult.Success(matched, appId);
+    }
+
+    private PipeResponse? TryDedup(int appId)
+    {
+        lock (_dedupLock)
+        {
+            if (_dedupWindow.TryGetValue(appId, out var existing) &&
+                (DateTime.UtcNow - existing.Time).TotalSeconds < 5)
+            {
+                _log.LogInformation("Dedup hit for appID {AppId}, returning existing PID {Pid}", appId, existing.Pid);
+                return new PipeResponse { Version = 1, Ok = true, Pid = existing.Pid };
+            }
+        }
+
+        return null;
     }
 
     private static uint ReadUInt32(NamedPipeServerStream pipe)
@@ -329,6 +464,36 @@ public sealed class LaunchPipeServer : IDisposable
         _cts.Cancel();
         _dedupCleanup.Dispose();
         _cts.Dispose();
+    }
+
+    private readonly record struct CallerAuth(bool IsPrivileged, string Name);
+
+    private sealed class LaunchResolveResult
+    {
+        public bool Ok { get; private init; }
+        public ResolvedApp? App { get; private init; }
+        public int AppId { get; private init; }
+        public PipeResponse? ErrorResponse { get; private init; }
+        public PipeResponse? EarlyResponse { get; private init; }
+
+        public static LaunchResolveResult Success(ResolvedApp app, int appId) => new()
+        {
+            Ok = true,
+            App = app,
+            AppId = appId
+        };
+
+        public static LaunchResolveResult Fail(string error) => new()
+        {
+            Ok = false,
+            ErrorResponse = new PipeResponse { Version = 1, Ok = false, Error = error }
+        };
+
+        public static LaunchResolveResult Early(PipeResponse response) => new()
+        {
+            Ok = false,
+            EarlyResponse = response
+        };
     }
 }
 

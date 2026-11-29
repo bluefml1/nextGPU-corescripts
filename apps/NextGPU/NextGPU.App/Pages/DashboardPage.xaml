@@ -33,7 +33,7 @@
                         <TextBlock Text="HTTP endpoints" Style="{StaticResource LabelCaptionText}"/>
                         <TextBlock x:Name="HttpLine" Margin="0,4,0,12" TextWrapping="Wrap"
                                    Foreground="{StaticResource SecondaryTextBrush}"/>
-                        <TextBlock Text="Drivers" Style="{StaticResource LabelCaptionText}"/>
+                        <TextBlock Text="Drivers / Client Mic" Style="{StaticResource LabelCaptionText}"/>
                         <TextBlock x:Name="DriverLine" Margin="0,4,0,12" TextWrapping="Wrap"
                                    Foreground="{StaticResource SecondaryTextBrush}"/>
                         <TextBlock x:Name="RefreshedLine" FontSize="12" Foreground="{StaticResource LinkAccentBrush}"/>

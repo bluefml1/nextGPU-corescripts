@@ -147,7 +147,7 @@ Mỗi lần chạy, ghi lại: **Ngày**, **Máy**, **Người test**, và với
 
 | ID | Test case | Điều kiện trước | Các bước | Kết quả mong đợi | Ưu tiên |
 |---|---|---|---|---|---|
-| SEC-01 | Không tắt/khởi động lại máy được | Đang stream Desktop | 1) Start → Power 2) Alt+F4 trên Desktop 3) Chạy `shutdown /s` trong CMD | Không có tùy chọn tắt/khởi động lại hoặc bị từ chối; máy vẫn chạy | P1 |
+| SEC-01 | Không tắt máy / khởi động lại / đăng xuất | Desktop hoặc màn hình khóa | 1) Start → Power 2) Power trên lock screen 3) Sign out trên Start/CAD 4) `shutdown /s` | Không tắt/restart/sign-out được; máy vẫn chạy và session vẫn đăng nhập | P1 |
 | SEC-02 | Không truy cập được script và bí mật | Đang stream Desktop | 1) Mở thư mục corescripts, `domain.txt`, `%ProgramData%\nextGPU\secrets`, `logs` | Bị từ chối truy cập hoặc không thấy | P1 |
 | SEC-03 | Không mở được công cụ quản trị | — | 1) Mở Services, Task Scheduler, regedit, Computer Management, Device Manager | Bị chặn hoặc đòi thông tin admin mà người thuê không có | P1 |
 | SEC-04 | Không dừng được dịch vụ stream | — | 1) `taskkill /im sunshine.exe /f` 2) `sc stop cloudflared` | Bị từ chối; nếu chạy được thì auto-repair tự khôi phục (REP-03) | P1 |

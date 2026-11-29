@@ -164,7 +164,12 @@ catch {
 Write-PlayElevatedLog 'INFO' ("Service response: " + ($resp | ConvertTo-Json -Compress))
 
 if ($resp.ok -ne $true) {
-    Write-PlayElevatedLog 'ERROR' "Service rejected elevate: $($resp.error)"
+    $err = [string]$resp.error
+    if ([string]::IsNullOrWhiteSpace($err)) { $err = '(no error detail)' }
+    Write-PlayElevatedLog 'ERROR' "Service rejected elevate: $err"
+    if ($err -match '(?i)not allowlisted|elevation denied') {
+        Write-PlayElevatedLog 'ERROR' 'Hint: exe+args must match Sunshine resolved-appids (@ADMIN) or %ProgramData%\nextGPU\elevated-helpers.json. Re-export Sunshine / re-register Playnite logon as admin.'
+    }
     exit 1
 }
 

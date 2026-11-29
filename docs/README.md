@@ -231,7 +231,7 @@ The root launcher delegates to `scripts/provisioning/RegisterMachine_Beta.bat`. 
     - `Register-SessionFolderRulesTasks.ps1` registers the Clean Session tasks (`nextGPU-SessionFolderRulesLogoff` / `nextGPU-SessionFolderRulesLogon`). See [`session/clean-session.md`](session/clean-session.md).
     - If user storage was already set up (`%ProgramData%\nextGPU\rclone\rclone.conf` exists), `Sync-NextGpuUserStorageForLocalUser.ps1` re-binds storage tasks/ACLs for the new account.
     - `Repair-NextGpuAdminCredAcl.ps1` refreshes the deny ACL on `admincred.dat` for `nextGPU`.
-27. **Shutdown lock** — `Setup-Shutdown-Policy.bat inline` / `Set-ShutdownPolicy.ps1`: only **`NextGPU-Authority`** may shut down or restart; `nextGPU` and all other users are blocked (user rights + Start menu policy + logon task).
+27. **Session power lock** — `Setup-Shutdown-Policy.bat inline` / `Set-ShutdownPolicy.ps1`: only **`NextGPU-Authority`** may shut down, restart, or sign out; `nextGPU` is blocked (user rights + Start/CAD UI + lock-screen `ShutdownWithoutLogon=0` + logon task).
 28. **Deferred display binding** — Retries `:setup_sunshine_device_id` if it failed earlier.
 29. **Online status** — Sends `status: online` to `updateStatus`.
 30. **NextGPU controller build** — If the .NET 8 SDK is installed, runs `apps\NextGPU\build-publish.bat` (builds `NextGPU.exe` and installs/starts **`NextGPUService`**). Otherwise prints instructions.

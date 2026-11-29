@@ -29,6 +29,7 @@ builder.Logging.SetMinimumLevel(LogLevel.Debug);
 
 builder.Services
     .AddSingleton<AllowlistService>()
+    .AddSingleton<ElevatedHelpersService>()
     .AddSingleton<CredentialService>()
     .AddSingleton<SessionLauncher>()
     .AddSingleton<ElevatedLauncher>()

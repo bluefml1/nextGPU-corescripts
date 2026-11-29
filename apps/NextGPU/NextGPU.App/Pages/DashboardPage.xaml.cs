@@ -63,7 +63,9 @@ public partial class DashboardPage : Page
 
             var vdd = report.VddReady ? "OK" : "WARN";
             var vad = report.VadReady ? "OK" : "optional / not ready";
-            DriverLine.Text = $"VDD: {vdd} ({report.VddDetail})    |    VAD: {vad} ({report.VadDetail})";
+            var mic = report.ClientMicReady ? "OK" : "not ready";
+            DriverLine.Text =
+                $"VDD: {vdd} ({report.VddDetail})    |    VAD: {vad} ({report.VadDetail})    |    ClientMic: {mic} ({report.ClientMicDetail})";
             RefreshedLine.Text = $"Last refresh: {report.RefreshedAt:yyyy-MM-dd HH:mm:ss}";
 
             if (!string.IsNullOrWhiteSpace(report.Domain.Domain))

@@ -159,7 +159,7 @@ Setup installs rclone/WinFsp, AWS config, publishes scripts, registers **ensure 
 - `scripts/desktop/Apply-WallpaperFit-Logon.ps1` / `Register-WallpaperFitLogonTask.ps1`: Per-logon Fit wallpaper, hide icons, clear nextGPU Desktop files.
 - `scripts/desktop/Clear-NextGpuUserDesktop.ps1`: Deletes everything under the **nextGPU** user’s Desktop folder (used by the `nextGPU-DesktopCleanupLogon` task at each nextGPU logon).
 - `scripts/desktop/Register-NextGpuDesktopCleanupTask.ps1`: Registers that logon task (run elevated; `RegisterMachine_Beta.bat` calls it after `net user nextGPU /add`).
-- `scripts/desktop/Setup-Shutdown-Policy.bat` / `Set-ShutdownPolicy.ps1`: Only `NextGPU-Authority` may shut down or restart.
+- `scripts/desktop/Setup-Shutdown-Policy.bat` / `Set-ShutdownPolicy.ps1`: Only `NextGPU-Authority` may shut down, restart, or sign out; lock-screen Shut down is hidden.
 - `scripts/tasks/TaskScheduler.ps1`: Registers the core tasks by calling `Register-HeartbeatTask.ps1`, `Register-AutoRepairTask.ps1`, `Register-NvidiaLogonTask.ps1`, `Register-EndSessionTask.ps1`, `Register-NextGpuEndSessionRecoveryTask.ps1`, `launchGameTaskScheduler.ps1`, and (if present) `PlayNiteWatcher\Register-PlayniteLogonTask.ps1`. Removes the deprecated `nextGPU-AutoUpdate` task.
 - `scripts/tasks/launchGameTaskScheduler.ps1`: Registers `auto game launch` at user logon and runs `C:\Program Files\Sunshine\scripts\launchGame.ps1` (falls back to repo `sunshine\launchGame.ps1` or `Z:\launchGame.ps1`).
 - `scripts/tasks/Test-TaskSchedulerSetup.ps1`: Verifies the task registration wiring.

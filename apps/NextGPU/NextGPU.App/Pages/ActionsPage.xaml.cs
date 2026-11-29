@@ -147,9 +147,9 @@ public partial class ActionsPage : Page
 
         AddScriptButton(DriversPanel, "Setup wallpaper", @"scripts\desktop\Setup-Wallpaper.bat");
 
-        AddScriptButton(DriversPanel, "Lock shutdown (non-Authority)",
+        AddScriptButton(DriversPanel, "Lock session power + sign-out (non-Authority)",
             @"scripts\desktop\Setup-Shutdown-Policy.bat",
-            confirm: "Restrict shutdown/restart to NextGPU-Authority only?");
+            confirm: "Block nextGPU shutdown/restart/sign-out (including lock-screen power). Only NextGPU-Authority keeps those rights?");
 
         AddCaptureButton(DriversPanel, "List display IDs",
             @"scripts\provisioning\Get-DisplayDeviceId.ps1",

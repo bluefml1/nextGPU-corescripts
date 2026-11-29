@@ -22,6 +22,8 @@ internal static class PlayElevatedClient
 
     public static int Run(string[] args)
     {
+        args = NormalizeIfeoArgs(args);
+
         if (!TryParse(args, out string exe, out string cwd, out string gameArgs, out int timeoutMs, out bool wait, out string? parseError))
         {
             WriteLog("ERROR", parseError ?? "usage");
@@ -54,7 +56,14 @@ internal static class PlayElevatedClient
         WriteLog("INFO", $"Service response: {JsonSerializer.Serialize(resp)}");
         if (!resp.Ok)
         {
-            WriteLog("ERROR", $"Service rejected elevate: {resp.Error}");
+            string err = resp.Error ?? "(no error detail)";
+            WriteLog("ERROR", $"Service rejected elevate: {err}");
+            if (err.Contains("not allowlisted", StringComparison.OrdinalIgnoreCase) ||
+                err.Contains("elevation denied", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteLog("ERROR",
+                    "Hint: exe+args must match Sunshine resolved-appids (@ADMIN) or %ProgramData%\\nextGPU\\elevated-helpers.json. Re-export Sunshine / re-register Playnite logon as admin.");
+            }
             return 1;
         }
 
@@ -77,6 +86,27 @@ internal static class PlayElevatedClient
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// IFEO Debugger appends the real exe path (and args) after our fixed command line.
+    /// </summary>
+    private static string[] NormalizeIfeoArgs(string[] args)
+    {
+        if (args.Length == 0)
+            return args;
+        if (args[0].StartsWith('-'))
+            return args;
+        string candidate = args[0].Trim().Trim('"');
+        if (!File.Exists(candidate))
+            return args;
+        var rebuilt = new List<string> { "--exe", candidate };
+        if (args.Length > 1)
+        {
+            rebuilt.Add("--args");
+            rebuilt.Add(string.Join(' ', args.Skip(1)));
+        }
+        return rebuilt.ToArray();
     }
 
     private static bool TryParse(

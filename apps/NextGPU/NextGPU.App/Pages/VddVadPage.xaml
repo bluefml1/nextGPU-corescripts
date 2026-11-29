@@ -1,12 +1,80 @@
 <Page x:Class="NextGPU.App.Pages.VddVadPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Title="VDD-VAD">
     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="20,16,24,20">
-        <Border Style="{StaticResource CardBorder}" MaxWidth="720" HorizontalAlignment="Left">
-            <StackPanel>
-                <TextBlock Text="Driver Actions" Style="{StaticResource SectionTitleText}"/>
-                <StackPanel x:Name="DriverPanel"/>
-            </StackPanel>
-        </Border>
+        <StackPanel MaxWidth="900" HorizontalAlignment="Left">
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="Display, Audio &amp; Client Mic" Style="{StaticResource SectionTitleText}"/>
+                    <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Text="Install and verify virtual display (VDD), virtual audio (VAD / VB-CABLE), and Steam Streaming Microphone for renter voice uplink. Sunshine game audio must stay on VAD or Steam Speakers — not the Steam Microphone pair."/>
+                </StackPanel>
+            </Border>
+
+            <TabControl Style="{StaticResource PageTabControl}">
+                <TabItem Header="Display (VDD)" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="VddStatusBadge" FontSize="13" Margin="0,0,0,10" Text="Status: —"/>
+                            <StackPanel x:Name="VddActionsPanel"/>
+                            <Border BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+                                <StackPanel>
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <Button Content="Verify VDD" Style="{StaticResource PrimaryButton}" Click="VerifyVdd_Click" Margin="0,0,8,0" Padding="12,6"/>
+                                        <Button Content="Re-check" Style="{StaticResource GhostButton}" Click="VerifyVdd_Click" Padding="12,6"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="VddVerifySummary" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                    <StackPanel x:Name="VddVerifyChecksPanel"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="Audio (VAD)" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="VadStatusBadge" FontSize="13" Margin="0,0,0,10" Text="Status: —"/>
+                            <StackPanel x:Name="VadActionsPanel"/>
+                            <Border BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+                                <StackPanel>
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <Button Content="Verify VAD" Style="{StaticResource PrimaryButton}" Click="VerifyVad_Click" Margin="0,0,8,0" Padding="12,6"/>
+                                        <Button Content="Re-check" Style="{StaticResource GhostButton}" Click="VerifyVad_Click" Padding="12,6"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="VadVerifySummary" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                    <StackPanel x:Name="VadVerifyChecksPanel"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="Client Mic" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="MicStatusBadge" FontSize="13" Margin="0,0,0,10" Text="Status: —"/>
+                            <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
+                                       Text="Renter browser mic → WebRTC Opus → streamer WASAPI → Speakers (Steam Streaming Microphone). Apps capture Microphone (Steam Streaming Microphone). Requires Steam audio drivers on the host."/>
+                            <StackPanel x:Name="MicActionsPanel"/>
+                            <Border BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Margin="0,16,0,0" Padding="0,12,0,0">
+                                <StackPanel>
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <Button Content="Verify Client Mic" Style="{StaticResource PrimaryButton}" Click="VerifyMic_Click" Margin="0,0,8,0" Padding="12,6"/>
+                                        <Button Content="Re-check" Style="{StaticResource GhostButton}" Click="VerifyMic_Click" Padding="12,6"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="MicVerifySummary" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                    <StackPanel x:Name="MicVerifyChecksPanel"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+            </TabControl>
+        </StackPanel>
     </ScrollViewer>
 </Page>

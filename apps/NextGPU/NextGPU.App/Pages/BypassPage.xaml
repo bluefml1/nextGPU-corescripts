@@ -9,7 +9,7 @@
                 <StackPanel>
                     <TextBlock Text="Bypass" Style="{StaticResource SectionTitleText}"/>
                     <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,8,0,0"
-                               Text="Host home for NextGPU-Admin, Steam library ACL, desktop allowlist elevation, and Clean Session folder rules. The launcher service and launch companions live on the NextGPU Service page."/>
+                               Text="Allowlist elevation and Clean Session folder rules. Create NextGPU-Admin / nextGPU-steam and install NextGPUService on the Security page. Steam ACL helpers remain here for convenience."/>
                 </StackPanel>
             </Border>
 
@@ -23,9 +23,9 @@
                             Margin="0,-1,0,0">
                         <StackPanel>
                             <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
-                                       Text="One-time host provisioning: admin account and Steam library ACL for NextGPU-Admin. Install the game launcher service from the NextGPU Service page."/>
+                                       Text="Steam library ACL for NextGPU-Admin. Create users and install the launcher service on Security → Host (P0)."/>
 
-                            <TextBlock Text="NEXTGPU-ADMIN" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
+                            <TextBlock Text="ACCOUNTS &amp; SERVICE" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
                             <StackPanel x:Name="AdminSetupPanel" Margin="0,0,0,16"/>
 
                             <TextBlock Text="STEAM LIBRARY ACL" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>

@@ -432,31 +432,65 @@ function Test-VersionLineValid {
 }
 
 function Stop-SunshineProcessesAndService {
-    $svc = Get-Service -Name $script:SunshineService -ErrorAction SilentlyContinue
-    if ($svc -and $svc.Status -eq 'Running') {
-        Stop-Service -Name $script:SunshineService -Force -ErrorAction SilentlyContinue
+    # Official installer uses SunshineService; nextGPU NSSM wrapper uses gpu-sunshine.
+    foreach ($svcName in @('SunshineService', $script:SunshineService)) {
+        $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -ne 'Stopped') {
+            Write-StackLog "[*] Stopping $svcName..."
+            Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
+        }
     }
-    Get-Process -Name 'Sunshine' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name 'Sunshine', 'sunshine' -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
 }
 
 function Remove-InstalledSunshine {
     Stop-SunshineProcessesAndService
+
     $uninstaller = 'C:\Program Files\Sunshine\uninstall.exe'
     if (Test-Path -LiteralPath $uninstaller) {
+        Write-StackLog '[*] Running Sunshine uninstall.exe /S...'
         Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -WindowStyle Hidden
         for ($i = 0; $i -lt 30; $i++) {
             if (-not (Test-Path -LiteralPath $uninstaller)) { break }
             Start-Sleep -Seconds 1
         }
+        Stop-SunshineProcessesAndService
     }
+
     $installDir = 'C:\Program Files\Sunshine'
-    if (Test-Path -LiteralPath $installDir) {
+    if (-not (Test-Path -LiteralPath $installDir)) { return }
+
+    $maxAttempts = 5
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        Write-StackLog "[*] Removing $installDir (attempt $attempt/$maxAttempts)..."
         Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $installDir) {
-            throw "Failed to remove $installDir"
-        }
+        if (-not (Test-Path -LiteralPath $installDir)) { return }
+        Stop-SunshineProcessesAndService
+        Start-Sleep -Seconds 2
     }
+
+    # Last resort: rename aside so the silent installer can recreate Program Files\Sunshine.
+    $quarantineLeaf = 'Sunshine.old_{0}' -f (Get-Date -Format 'yyyyMMdd_HHmmss')
+    $quarantinePath = Join-Path (Split-Path -Parent $installDir) $quarantineLeaf
+    Write-StackLog "[WARN] Could not delete $installDir; renaming to $quarantinePath" 'WARN'
+    try {
+        Rename-Item -LiteralPath $installDir -NewName $quarantineLeaf -ErrorAction Stop
+    }
+    catch {
+        $left = @(
+            Get-ChildItem -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName
+        )
+        $preview = if ($left.Count -eq 0) { '(empty listing)' } else { ($left | Select-Object -First 20) -join '; ' }
+        throw "Failed to remove $installDir. Still locked: $preview"
+    }
+
+    if (Test-Path -LiteralPath $installDir) {
+        throw "Failed to clear $installDir after quarantine rename."
+    }
+    Write-StackLog "[*] Sunshine install dir quarantined at $quarantinePath"
 }
 
 function Start-InstalledSunshine {
@@ -1124,50 +1158,59 @@ function Test-MoonlightPaired {
     }
 }
 
-$repo = Resolve-RepoRootPath -Override $RepoRoot
-$updatedSunshine = $false
-$updatedMoonlight = $false
+try {
+    $repo = Resolve-RepoRootPath -Override $RepoRoot
+    $updatedSunshine = $false
+    $updatedMoonlight = $false
 
-Write-StackLog '=== Update-NextGpuStreamingStack started ==='
-Write-StackLog "Repo root: $repo"
-Write-StackLog "SunshineMode=$SunshineMode MoonlightMode=$MoonlightMode"
+    Write-StackLog '=== Update-NextGpuStreamingStack started ==='
+    Write-StackLog "Repo root: $repo"
+    Write-StackLog "SunshineMode=$SunshineMode MoonlightMode=$MoonlightMode"
 
-Assert-TurnServerConfigured -RepoRootPath $repo
+    Assert-TurnServerConfigured -RepoRootPath $repo
 
-$sunshineCheck = Test-SunshineUpdateNeeded -RepoRootPath $repo -Mode $SunshineMode
-if ($sunshineCheck.Needed) {
-    Invoke-SunshineReinstall -RepoRootPath $repo -RemoteVersion $sunshineCheck.Remote
-    $updatedSunshine = $true
+    $sunshineCheck = Test-SunshineUpdateNeeded -RepoRootPath $repo -Mode $SunshineMode
+    if ($sunshineCheck.Needed) {
+        Invoke-SunshineReinstall -RepoRootPath $repo -RemoteVersion $sunshineCheck.Remote
+        $updatedSunshine = $true
+    }
+    elseif ($SunshineMode -eq 'CheckUpdate') {
+        Write-StackLog '[*] Sunshine up to date or skipped.'
+    }
+
+    $moonlightCheck = Test-MoonlightUpdateNeeded -RepoRootPath $repo -Mode $MoonlightMode
+    if ($moonlightCheck.Needed) {
+        Invoke-MoonlightReinstall -RepoRootPath $repo -MachineName $ComputerName -RemoteVersion $moonlightCheck.Remote
+        $updatedMoonlight = $true
+    }
+    elseif ($MoonlightMode -eq 'CheckUpdate') {
+        Write-StackLog '[*] Moonlight up to date or skipped.'
+    }
+
+    $shouldPair = $false
+    if ($ForcePairing) { $shouldPair = $true }
+    elseif (-not $SkipPairing -and ($updatedSunshine -or $updatedMoonlight)) { $shouldPair = $true }
+    elseif (-not $SkipPairing -and -not (Test-MoonlightPaired -RepoRootPath $repo)) {
+        Write-StackLog '[*] Moonlight is not paired (data.json has no pair_info); pairing required.' 'WARN'
+        $shouldPair = $true
+    }
+
+    if ($shouldPair) {
+        Invoke-MoonlightSunshinePairing -RepoRootPath $repo -Strict
+    }
+    else {
+        Write-StackLog '[*] Skipping Moonlight pairing (no stack updates, already paired, or SkipPairing).'
+    }
+
+    Write-StackLog '[*] Ensuring Moonlight config.json uses the saved TURN server...'
+    Invoke-MoonlightTurnServerApply -RepoRootPath $repo
+
+    Write-StackLog '=== Update-NextGpuStreamingStack finished ==='
 }
-elseif ($SunshineMode -eq 'CheckUpdate') {
-    Write-StackLog '[*] Sunshine up to date or skipped.'
+catch {
+    Write-StackLog "[ERROR] Update-NextGpuStreamingStack failed: $($_.Exception.Message)" 'ERROR'
+    if ($_.InvocationInfo -and $_.InvocationInfo.PositionMessage) {
+        Write-StackLog ($_.InvocationInfo.PositionMessage.Trim()) 'ERROR'
+    }
+    exit 1
 }
-
-$moonlightCheck = Test-MoonlightUpdateNeeded -RepoRootPath $repo -Mode $MoonlightMode
-if ($moonlightCheck.Needed) {
-    Invoke-MoonlightReinstall -RepoRootPath $repo -MachineName $ComputerName -RemoteVersion $moonlightCheck.Remote
-    $updatedMoonlight = $true
-}
-elseif ($MoonlightMode -eq 'CheckUpdate') {
-    Write-StackLog '[*] Moonlight up to date or skipped.'
-}
-
-$shouldPair = $false
-if ($ForcePairing) { $shouldPair = $true }
-elseif (-not $SkipPairing -and ($updatedSunshine -or $updatedMoonlight)) { $shouldPair = $true }
-elseif (-not $SkipPairing -and -not (Test-MoonlightPaired -RepoRootPath $repo)) {
-    Write-StackLog '[*] Moonlight is not paired (data.json has no pair_info); pairing required.' 'WARN'
-    $shouldPair = $true
-}
-
-if ($shouldPair) {
-    Invoke-MoonlightSunshinePairing -RepoRootPath $repo -Strict
-}
-else {
-    Write-StackLog '[*] Skipping Moonlight pairing (no stack updates, already paired, or SkipPairing).'
-}
-
-Write-StackLog '[*] Ensuring Moonlight config.json uses the saved TURN server...'
-Invoke-MoonlightTurnServerApply -RepoRootPath $repo
-
-Write-StackLog '=== Update-NextGpuStreamingStack finished ==='

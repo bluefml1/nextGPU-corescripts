@@ -465,6 +465,20 @@ foreach ($user in $pendingUsers) {
             $allOk = $false
         }
     }
+    elseif ($user -ieq 'nextGPU-steam') {
+        if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
+            $r = net user $user /add 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-RecoverLog "ERROR: recreate '$user': $r"
+                $allOk = $false
+            }
+            else { Write-RecoverLog "Recreated '$user'." }
+        }
+        try { Remove-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue } catch { }
+        try { Remove-LocalGroupMember -Group 'NextGPURestricted' -Member $user -ErrorAction SilentlyContinue } catch { }
+        try { Add-LocalGroupMember -Group 'Users' -Member $user -ErrorAction SilentlyContinue } catch { }
+        Write-RecoverLog "nextGPU-steam left in Users only (not NextGPURestricted)."
+    }
     else {
         if (-not (Ensure-RentalUser -User $user)) {
             $allOk = $false

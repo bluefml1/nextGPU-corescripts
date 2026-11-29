@@ -7,8 +7,11 @@
     AtLogOn task runs as Limited nextGPU and calls NextGPU.Launcher.exe --play-elevated
     (WinExe, no console), which asks
     NextGPUService for op=launch-elevated → Playnite.DesktopApp.exe --startdesktop
-    --hidesplashscreen as NextGPU-Admin. Playnite folder stays data-volume Users RX
-    (no nextGPU write ACL); Admin owns games.db / CEF writes.
+    --hidesplashscreen as NextGPU-Admin. Also upserts
+    %ProgramData%\nextGPU\elevated-helpers.json (admin ACL) so the service allowlist
+    policy accepts that Playnite Desktop elevate after F-01 hardening.
+    Playnite folder stays data-volume Users RX (no nextGPU write ACL); Admin owns
+    games.db / CEF writes.
 .EXAMPLE
     .\Register-PlayniteLogonTask.ps1
     .\Register-PlayniteLogonTask.ps1 -PlayniteInstallDir "D:\Playnite"
@@ -102,8 +105,59 @@ catch {
 }
 
 Enable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null
+
+# Upsert admin-owned elevated-helpers.json so nextGPU pipe clients can elevate Playnite
+# Desktop after F-01 hardening (Exe must match allowlist or this helper list).
+$helpersDir = Join-Path $env:ProgramData 'nextGPU'
+$helpersPath = Join-Path $helpersDir 'elevated-helpers.json'
+$playniteArgs = '--startdesktop --hidesplashscreen'
+$playniteHelper = [ordered]@{
+    exe        = $playniteExe
+    args       = $playniteArgs
+    workingDir = $installDir
+    runAsAdmin = $true
+}
+$helpers = New-Object System.Collections.Generic.List[object]
+if (Test-Path -LiteralPath $helpersPath) {
+    try {
+        $existing = Get-Content -LiteralPath $helpersPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($h in @($existing.helpers)) {
+            if ($null -eq $h -or [string]::IsNullOrWhiteSpace([string]$h.exe)) { continue }
+            $sameExe = [string]::Equals([string]$h.exe, $playniteExe, [StringComparison]::OrdinalIgnoreCase)
+            $sameArgs = [string]::Equals(
+                ([string]$h.args).Trim(),
+                $playniteArgs,
+                [StringComparison]::OrdinalIgnoreCase)
+            if ($sameExe -and $sameArgs) { continue }
+            [void]$helpers.Add($h)
+        }
+    }
+    catch {
+        Write-Warning "Could not merge existing elevated-helpers.json: $($_.Exception.Message). Rewriting Playnite entry only."
+    }
+}
+[void]$helpers.Add($playniteHelper)
+if (-not (Test-Path -LiteralPath $helpersDir)) {
+    New-Item -ItemType Directory -Path $helpersDir -Force | Out-Null
+}
+$helperJson = ([ordered]@{ helpers = @($helpers.ToArray()) }) | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText($helpersPath, $helperJson, [System.Text.UTF8Encoding]::new($false))
+
+$systemSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+$adminsSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+$usersSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+$helperSec = New-Object Security.AccessControl.FileSecurity
+$helperSec.SetAccessRuleProtection($true, $false)
+$helperSec.SetOwner($adminsSid)
+foreach ($sid in @($systemSid, $adminsSid)) {
+    $helperSec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
+}
+$helperSec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($usersSid, 'ReadAndExecute', 'Allow')))
+[System.IO.File]::SetAccessControl($helpersPath, $helperSec)
+
 Write-Host "[*] Registered scheduled task: $TaskName"
 Write-Host "    Elevate: $launcherExe --play-elevated"
-Write-Host "    Target: $playniteExe --startdesktop --hidesplashscreen"
+Write-Host "    Target: $playniteExe $playniteArgs"
+Write-Host "    Helper allowlist: $helpersPath (admin-owned)"
 Write-Host "    Principal: BUILTIN\Users (Limited) → pipe launch-elevated → NextGPU-Admin"
 Write-Host "    Requires: NextGPUService running + NextGPU-Admin credential at logon."

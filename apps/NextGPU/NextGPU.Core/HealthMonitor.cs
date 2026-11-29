@@ -43,10 +43,13 @@ public sealed class HealthMonitor : IDisposable
 
         var (vddReady, vddDetail) = await Task.Run(() => PnpProbe.ProbeVdd(), cancellationToken).ConfigureAwait(false);
         var (vadReady, vadDetail) = await Task.Run(() => PnpProbe.ProbeVad(), cancellationToken).ConfigureAwait(false);
+        var (micReady, micDetail) = await Task.Run(() => PnpProbe.ProbeSteamStreamingMic(), cancellationToken).ConfigureAwait(false);
         report.VddReady = vddReady;
         report.VddDetail = vddDetail;
         report.VadReady = vadReady;
         report.VadDetail = vadDetail;
+        report.ClientMicReady = micReady;
+        report.ClientMicDetail = micDetail;
 
         try
         {

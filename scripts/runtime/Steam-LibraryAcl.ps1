@@ -2,14 +2,44 @@
 # Standalone NTFS ACL helpers for NextGPU Steam library rental (NextGPU-Admin).
 #Requires -Version 5.1
 
+function Join-SteamFsPath {
+    # Join-Path throws DriveNotFoundException when the drive letter is absent (PS 5.1).
+    # libraryfolders.vdf often still lists unplugged / remapped drives (e.g. O:\SteamLibrary).
+    param(
+        [Parameter(Mandatory)][string]$Parent,
+        [Parameter(Mandatory)][string]$Child
+    )
+    return [System.IO.Path]::Combine($Parent.TrimEnd('\', '/'), $Child)
+}
+
+function Test-SteamFsPathExists {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [ValidateSet('Any', 'Container', 'Leaf')]
+        [string]$PathType = 'Any'
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    try {
+        switch ($PathType) {
+            'Container' { return [System.IO.Directory]::Exists($Path) }
+            'Leaf' { return [System.IO.File]::Exists($Path) }
+            default {
+                return [System.IO.Directory]::Exists($Path) -or [System.IO.File]::Exists($Path)
+            }
+        }
+    } catch {
+        return $false
+    }
+}
+
 function Test-IsSteamClientInstallPath {
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     $p = $Path.TrimEnd('\')
     if ($p.Length -lt 3) { return $false }  # reject bare drive roots like Z:
-    if (-not (Test-Path -LiteralPath $p -PathType Container)) { return $false }
-    return (Test-Path -LiteralPath (Join-Path $p 'steam.exe')) -or
-        (Test-Path -LiteralPath (Join-Path $p 'steamapps'))
+    if (-not (Test-SteamFsPathExists -Path $p -PathType Container)) { return $false }
+    return (Test-SteamFsPathExists -Path (Join-SteamFsPath $p 'steam.exe') -PathType Leaf) -or
+        (Test-SteamFsPathExists -Path (Join-SteamFsPath $p 'steamapps') -PathType Container)
 }
 
 function Get-SteamInstallPath {
@@ -49,8 +79,10 @@ function ConvertTo-SteamLibraryRootPath {
     param([Parameter(Mandatory)][string]$Candidate)
 
     $p = $Candidate.TrimEnd('\')
-    if (Test-Path -LiteralPath (Join-Path $p 'steamapps')) { return $p }
-    if ($p -match '\\steamapps\\?$') { return (Split-Path -LiteralPath $p -Parent) }
+    if (Test-SteamFsPathExists -Path (Join-SteamFsPath $p 'steamapps') -PathType Container) { return $p }
+    if ($p -match '\\steamapps\\?$') {
+        try { return (Split-Path -LiteralPath $p -Parent) } catch { return $p }
+    }
     return $p
 }
 
@@ -86,16 +118,16 @@ function Resolve-SteamLibraryRoots {
     $install = Get-SteamInstallPath
     if ($install) {
         $installRoot = ConvertTo-SteamLibraryRootPath -Candidate $install
-        if (Test-Path -LiteralPath (Join-Path $installRoot 'steamapps')) {
+        if (Test-SteamFsPathExists -Path (Join-SteamFsPath $installRoot 'steamapps') -PathType Container) {
             [void]$roots.Add($installRoot)
         }
         foreach ($rel in @(
-                (Join-Path $install 'config\libraryfolders.vdf'),
-                (Join-Path $install 'steamapps\libraryfolders.vdf')
+                (Join-SteamFsPath $install 'config\libraryfolders.vdf'),
+                (Join-SteamFsPath $install 'steamapps\libraryfolders.vdf')
             )) {
             foreach ($pathEntry in (Read-SteamLibraryFolderPathsFromVdf -VdfPath $rel)) {
                 $root = ConvertTo-SteamLibraryRootPath -Candidate $pathEntry
-                if (Test-Path -LiteralPath (Join-Path $root 'steamapps')) {
+                if (Test-SteamFsPathExists -Path (Join-SteamFsPath $root 'steamapps') -PathType Container) {
                     [void]$roots.Add($root)
                 }
             }

@@ -50,6 +50,18 @@ For each run, record: **Date**, **Machine**, **Tester**, and per case **Pass / F
 | STR-14 | Long session | — | 1) Play for 2 hours | No freeze, disconnect or growing lag | P2 |
 | STR-15 | Low bandwidth | Throttle the renter to 5 Mbps | 1) Stream a game | Quality drops but the stream stays usable | P3 |
 
+## 2b. Client microphone (renter → host)
+
+| ID | Test case | Preconditions | Steps | Expected result | Pri |
+|---|---|---|---|---|---|
+| MIC-01 | Mic permission deny | Client mic feature deployed; HTTPS URL | 1) Enable **Send Microphone to Host** in settings 2) Deny browser mic permission 3) Start Desktop | Stream still starts; HUD shows mic unavailable; no crash | P1 |
+| MIC-02 | Steam mic levels | Host has Steam Streaming Microphone; Discord or `mmsys.cpl` open on host | 1) Enable mic in settings before start 2) Start Desktop 3) Speak | Recording → **Microphone (Steam Streaming Microphone)** level meter moves | P1 |
+| MIC-03 | Discord hears renter | MIC-02 | 1) On host, Discord input = Steam Streaming Microphone (or OS default after session start) 2) Speak | Discord hears the renter | P1 |
+| MIC-04 | HUD mute | MIC-02 | 1) Click Mic on stream HUD | Levels stop while muted; unmute restores | P1 |
+| MIC-05 | Mid-stream enable not required | Mic off in settings | 1) Start stream without mic 2) Do not expect enable mid-stream | Mute-only after attach; turning on requires new stream (v1) | P2 |
+| MIC-06 | EndSession restores recording | Session set default to Steam mic | 1) End session 2) Check host default recording | Previous default recording restored | P2 |
+| MIC-07 | Game audio not mixed with mic | Sunshine on VAD / Steam Speakers | 1) Speak while game audio plays | Renter does not hear their own voice in the game stream downlink | P1 |
+
 ## 3. Session lifecycle
 
 | ID | Test case | Preconditions | Steps | Expected result | Pri |
@@ -147,7 +159,7 @@ For each run, record: **Date**, **Machine**, **Tester**, and per case **Pass / F
 
 | ID | Test case | Preconditions | Steps | Expected result | Pri |
 |---|---|---|---|---|---|
-| SEC-01 | No shutdown or restart | Desktop stream | 1) Start menu → Power 2) Alt+F4 on the desktop 3) `shutdown /s` in CMD | Shutdown/restart missing or denied; machine stays on | P1 |
+| SEC-01 | No shutdown, restart, or sign-out | Desktop or lock screen | 1) Start → Power 2) Lock screen Power 3) Start/CAD Sign out 4) `shutdown /s` | Shutdown/restart/sign-out missing or denied; machine stays on and session stays signed in | P1 |
 | SEC-02 | No access to scripts and secrets | Desktop stream | 1) Browse to the corescripts folder, `domain.txt`, `%ProgramData%\nextGPU\secrets`, `logs` | Access denied or not visible | P1 |
 | SEC-03 | No admin tools | — | 1) Open Services, Task Scheduler, regedit, Computer Management, Device Manager | Blocked, or asks for admin credentials the renter doesn't have | P1 |
 | SEC-04 | Can't stop streaming services | — | 1) `taskkill /im sunshine.exe /f` 2) `sc stop cloudflared` | Denied; if it works, auto-repair recovers (REP-03) | P1 |
@@ -191,6 +203,15 @@ For each run, record: **Date**, **Machine**, **Tester**, and per case **Pass / F
 | MNT-05 | Reinstall after uninstall | Operator registers the machine again | Repeat REG-01 to REG-03 | Works like a new machine | P3 |
 
 ---
+
+## Operator UI checks (NextGPU App → VDD-VAD)
+
+| ID | Test case | Steps | Expected result | Pri |
+|---|---|---|---|---|
+| OPS-MIC-01 | Verify VDD tab | Display (VDD) → Verify VDD | JSON checklist; Pass when VDD ready | P2 |
+| OPS-MIC-02 | Verify VAD tab | Audio (VAD) → Verify VAD | Pass/Warn; Code 52 recommends VAD Fallback | P2 |
+| OPS-MIC-03 | Verify Client Mic | Client Mic → Install (if needed) → Verify | Capture endpoint Pass; Dashboard ClientMic chip OK | P1 |
+| OPS-MIC-04 | Set/restore default recording | Set Default Recording → Steam Mic; then Restore | Default capture switches then restores | P2 |
 
 ## Open items
 

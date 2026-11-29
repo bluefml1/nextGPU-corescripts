@@ -578,7 +578,7 @@ for /L %%i in (1,1,15) do (
 :pin_found
 if not defined PAIRING_PIN (goto :pairing_failed)
 
-curl.exe -u bluefml1:letmeinpls -H "Content-Type: application/json" -X POST -k "https://localhost:47990/api/pin" -d "{\"pin\":\"!PAIRING_PIN!\",\"name\":\"%HOST_NAME%\"}" -o "%TEMP%\moonlight_pair_complete.json" -s --max-time 30
+powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PROVISIONING_DIR%\..\runtime\Invoke-SunshineApi.ps1" -Path "/api/pin" -Method POST -Body "{\"pin\":\"!PAIRING_PIN!\",\"name\":\"%HOST_NAME%\"}" -OutFile "%TEMP%\moonlight_pair_complete.json"
 
 set "SUNSHINE_STATUS="
 for /f "delims=" %%S in ('powershell -NoLogo -NoProfile -Command "$f='%TEMP%\moonlight_pair_complete.json'; try{ $j=Get-Content -Raw $f | ConvertFrom-Json; Write-Output $j.status }catch{ Write-Output '' }"') do set "SUNSHINE_STATUS=%%S"
@@ -1156,7 +1156,7 @@ echo.
 :: ===================================================================
 :: Shutdown / restart lock (nextGPU + all users except NextGPU-Authority)
 :: ===================================================================
-echo [*] Locking shutdown and restart for non-authority users...
+echo [*] Locking shutdown, restart, and sign-out for non-authority users (incl. lock-screen power)...
 set "SHUTDOWN_POLICY_BAT=%DESKTOP_DIR%\Setup-Shutdown-Policy.bat"
 if not exist "%SHUTDOWN_POLICY_BAT%" (
     echo [!] WARNING: Setup-Shutdown-Policy.bat not found, skipping shutdown lock.
@@ -1394,7 +1394,7 @@ echo [*] Sunshine restarted with VDD display settings.
 exit /b 0
 
 :: ---------------------------------------------------------------------------
-:: set_sunshine_creds: Stop Sunshine, set Web UI login bluefml1 / letmeinpls,
+:: set_sunshine_creds: unique per-host Web UI password via Lock-SunshineSecurity.ps1
 :: require sunshine_state.json (real UI password store) + HTTP 200 on /api/apps.
 :: PEMs under config\credentials are TLS only — not enough for login.
 :: ---------------------------------------------------------------------------
@@ -1409,13 +1409,13 @@ set "SUN_CREDS_TRY=0"
 
 :set_sunshine_creds_try
 set /a SUN_CREDS_TRY+=1
-echo [*] Setting Sunshine Web UI credentials: bluefml1 / letmeinpls ^(attempt !SUN_CREDS_TRY!^)
+echo [*] Setting unique Sunshine Web UI credentials ^(attempt !SUN_CREDS_TRY!^)
 net stop SunshineService >nul 2>&1
 sc stop SunshineService >nul 2>&1
 taskkill /f /im sunshine.exe >nul 2>&1
 timeout /t 2 /nobreak >nul
 if not exist "C:\Program Files\Sunshine\config" mkdir "C:\Program Files\Sunshine\config" >nul 2>&1
-"C:\Program Files\Sunshine\sunshine.exe" --creds bluefml1 letmeinpls
+powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PROVISIONING_DIR%\..\runtime\Lock-SunshineSecurity.ps1" -RotateCredentials
 if errorlevel 1 (
     echo [!] WARNING: sunshine.exe --creds returned errorlevel !errorlevel!
 )
@@ -1456,7 +1456,7 @@ echo [!] WARNING: Sunshine HTTPS port 47990 not open after start.
 goto :set_sunshine_creds_verify
 
 :set_sunshine_creds_port_ok
-for /f "delims=" %%c in ('curl.exe -k --max-redirs 0 -u bluefml1:letmeinpls -s -o NUL -w "%%{http_code}" --max-time 15 "https://localhost:47990/api/apps" 2^>nul') do set "SUN_HTTP=%%c"
+for /f "delims=" %%c in ('powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PROVISIONING_DIR%\..\runtime\Test-SunshineWebUiAuth.ps1"') do set "SUN_HTTP=%%c"
 echo [*] Sunshine /api/apps auth check: HTTP !SUN_HTTP!
 
 :set_sunshine_creds_verify

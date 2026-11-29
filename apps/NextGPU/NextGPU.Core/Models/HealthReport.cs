@@ -13,6 +13,8 @@ public sealed class HealthReport
     public string? VddDetail { get; set; }
     public bool VadReady { get; set; }
     public string? VadDetail { get; set; }
+    public bool ClientMicReady { get; set; }
+    public string? ClientMicDetail { get; set; }
     public string? RepoRoot { get; set; }
     public DateTime RefreshedAt { get; set; } = DateTime.Now;
 }

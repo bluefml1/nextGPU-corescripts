@@ -299,7 +299,7 @@ Right-click → **Run as administrator** (or run from an elevated prompt). The s
 | **3 — Tunnel**    | cloudflared download, tunnel + DNS on `{id}.next-gpu.com`, `cloudflared` service           |
 | **4 — Register**  | Hardware inventory, benchmarks, game list, `POST registerMachine`, write `**domain.txt`**  |
 | **5 — Tasks**     | Sunshine logon task, `nextGPU-Heartbeat`, `nextGPU-AutoRepair`, EndSession, game launch    |
-| **6 — Finish**    | Wallpaper policy, rename admin → `NextGPU-Authority`, create `nextGPU` user, shutdown lock |
+| **6 — Finish**    | Wallpaper policy, rename admin → `NextGPU-Authority`, create `nextGPU` user, session power/sign-out lock |
 
 
 ### Key outputs
@@ -498,7 +498,8 @@ Complete every item that applies to your deployment:
 | --- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | **Sunshine session starts**        | Log on as nextGPU; Sunshine process running; stream connects via Moonlight                                                                         |
 | 2   | **Wallpaper policy applied**       | Run `scripts\desktop\Test-WallpaperPolicy.ps1` — look for `**[OK] WallpaperStyle = 6`** (Fit), desktop path to `**nextgputobu-4k.bmp`** or 4K JPEG |
-| 3   | **Required drivers exist**         | VDD: `DISPLAY\MTT1337`* device; VAD playback device (optional); ViGEmBus installed                                                                 |
+| 3   | **Required drivers exist**         | VDD: `DISPLAY\MTT1337`* device; VAD playback device (optional); ViGEmBus installed; optional Client Mic: **Microphone (Steam Streaming Microphone)** |
+| 3b  | **Client mic (optional)**          | NextGPU App → **VDD-VAD** → **Client Mic** → Install → Verify Pass; see [client-mic-setup.md](client-mic-setup.md)                                  |
 | 4   | **Key services healthy**           | `cloudflared`, `moonlight-web` running; tasks `nextGPU-Heartbeat`, `nextGPU-AutoRepair` exist with a recent last-run time                          |
 | 5   | **U: tenant storage** *(Step 05)*  | Log on as nextGPU; `U:` mounted with correct label                                                                                                 |
 | 6   | **Sunshine apps.json** *(Step 06)* | PlayNite-exported games visible in Moonlight app list                                                                                              |
@@ -525,6 +526,14 @@ Open **Dashboard** and confirm:
 - Moonlight `http://127.0.0.1:8080` returns OK
 - Sunshine `https://localhost:47990` reachable
 - VDD/VAD status green where applicable
+- **ClientMic** chip OK after Steam Streaming Microphone install/verify (optional voice uplink)
+
+### Client mic (operator)
+
+1. Open **VDD-VAD** → **Client Mic** → **Install Steam Streaming Mic** (elevated) → **Verify**
+2. Confirm Pass for Microphone endpoint; optionally **Set default recording to Steam Mic** for a Discord level check
+3. Keep Sunshine game audio on VAD / Steam Streaming **Speakers** — never the Microphone pair
+4. Full notes: [client-mic-setup.md](client-mic-setup.md); renter cases MIC-* / OPS-MIC-* in [renter-test-cases.md](renter-test-cases.md)
 
 ### Public URL test
 

@@ -446,6 +446,8 @@ internal static class Program
 
         Log($"CreateProcessWithLogonW user={adminDomain}\\{adminUser} cmdline={commandLine}");
         Log($"CreateProcessWithLogonW workDir={workDir ?? "(null)"}");
+        // Marker for hosts that skip IFEO when this env is set on the child (inherited).
+        Environment.SetEnvironmentVariable("NEXTGPU_ELEVATED_CHILD", "1");
 
         var si = new Native.STARTUPINFO
         {

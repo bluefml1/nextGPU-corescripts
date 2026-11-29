@@ -111,6 +111,44 @@ public sealed class AllowlistService
         }
     }
 
+    /// <summary>
+    /// Match a client-supplied exe + args to an allowlisted entry (exact path + args).
+    /// Used for non-privileged PlayElevated callers that send Exe instead of AppID.
+    /// </summary>
+    public ResolvedApp? TryMapByLaunch(string exe, string? args)
+    {
+        EnsureInitialized();
+        string normExe = LaunchPathUtil.NormalizePath(exe);
+        string normArgs = LaunchPathUtil.NormalizeArgs(args);
+
+        lock (_lock)
+        {
+            ResolvedApp? match = null;
+            foreach (var app in _appMap.Values)
+            {
+                if (!LaunchPathUtil.PathsEqual(normExe, LaunchPathUtil.NormalizePath(app.Exe)))
+                    continue;
+                if (!string.Equals(normArgs, LaunchPathUtil.NormalizeArgs(app.Args), StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (match != null &&
+                    (!string.Equals(match.Exe, app.Exe, StringComparison.OrdinalIgnoreCase) ||
+                     !string.Equals(match.Args, app.Args, StringComparison.OrdinalIgnoreCase) ||
+                     match.RunAsAdmin != app.RunAsAdmin))
+                {
+                    _log.LogWarning(
+                        "Ambiguous allowlist match for exe={Exe} args={Args}; rejecting",
+                        normExe, normArgs);
+                    return null;
+                }
+
+                match = app;
+            }
+
+            return match;
+        }
+    }
+
     public void RefreshMap()
     {
         if (!File.Exists(_resolvedTxtPath))
@@ -265,7 +303,7 @@ public sealed class AllowlistService
                     && kind == AppKind.PlayniteStart)
                 {
                     _log.LogError(
-                        "Skipping Steam Sunshine app {AppId}: resolved-appids still uses Playnite --start. Re-export Sunshine so Steam uses steam.exe -applaunch.",
+                        "Skipping Steam Sunshine app {AppId}: resolved-appids still uses Playnite --start. Re-export so the allowlist maps the game exe (IFEO elevates the game, not steam.exe -applaunch).",
                         appId);
                     continue;
                 }
