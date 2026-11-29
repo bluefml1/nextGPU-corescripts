@@ -22,6 +22,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'AppLocker-Common.ps1')
+Invoke-NextGpuRequireWindowsPowerShell51 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
+Import-NextGpuAppLockerModule
+
 if ($RenterUser -ne 'nextGPU') {
     throw "RenterUser must be exact name 'nextGPU' (got '$RenterUser')."
 }

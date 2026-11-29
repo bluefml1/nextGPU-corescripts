@@ -5,7 +5,8 @@
     Ensure local group NextGPURestricted exists and optionally add the rental user.
 .DESCRIPTION
     -CreateGroupOnly: create the group if missing (no user required).
-    Full mode: ensure group, verify user exists, add user to group if not already a member.
+    Full mode: ensure group, create rental user if missing (net user /add, same as RegisterMachine),
+    add user to Users + NextGPURestricted.
 #>
 [CmdletBinding()]
 param(
@@ -36,12 +37,6 @@ function Ensure-NextGpuRestrictedGroupMembership {
         return $true
     }
 
-    $user = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
-    if (-not $user) {
-        Write-Warning "Local user '$UserName' not found; cannot add to '$GroupName'."
-        return $false
-    }
-
     # Bypass admin accounts must never be in the deny-delete group — DENY(DE,DC) beats Full Control
     # and breaks Steam/Playnite updates when those apps run elevated as NextGPU-Admin.
     $forbidden = @('NextGPU-Admin', 'NextGPU-Authority', 'Administrator')
@@ -49,6 +44,37 @@ function Ensure-NextGpuRestrictedGroupMembership {
         Write-Warning "Refusing to add '$UserName' to '$GroupName' (elevated admin; would block Steam file replace)."
         return $false
     }
+
+    $user = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
+    if (-not $user) {
+        Write-Host "[*] Local user '$UserName' not found; creating..." -ForegroundColor Yellow
+        $r = net user $UserName /add 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Failed to create '$UserName': $r"
+            return $false
+        }
+        # Brief settle so Get-LocalUser / SID resolve (same idea as RegisterMachine ping wait).
+        Start-Sleep -Seconds 2
+        $user = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
+        if (-not $user) {
+            Write-Warning "Created '$UserName' but Get-LocalUser still fails."
+            return $false
+        }
+        Write-Host "[OK] Created local user '$UserName' (no password; same as RegisterMachine)." -ForegroundColor Green
+    }
+
+    try {
+        Add-LocalGroupMember -Group 'Users' -Member $UserName -ErrorAction Stop
+    }
+    catch {
+        if ("$_" -notmatch '(?i)already a member') {
+            Write-Warning "Users group: $_"
+        }
+    }
+    try {
+        Remove-LocalGroupMember -Group 'Administrators' -Member $UserName -ErrorAction SilentlyContinue
+    }
+    catch { }
 
     $members = @(Get-LocalGroupMember -Group $GroupName -ErrorAction SilentlyContinue)
     $alreadyMember = $members | Where-Object { $_.SID -eq $user.SID -or $_.Name -like "*\$UserName" }

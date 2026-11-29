@@ -8,6 +8,13 @@ public sealed class ScriptRunner
     private readonly string _repoRoot;
     private readonly AuditLogger _audit;
 
+    /// <summary>
+    /// Always Windows PowerShell 5.1 Desktop (AppLocker / LocalAccounts / many ops scripts).
+    /// Do not use pwsh — AppLocker module is not available on PowerShell 7.
+    /// </summary>
+    private static string WindowsPowerShell51Path =>
+        Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+
     public ScriptRunner(string repoRoot, AuditLogger audit)
     {
         _repoRoot = repoRoot;
@@ -38,10 +45,10 @@ public sealed class ScriptRunner
 
         var prefix = keepConsoleOpen ? "-NoExit " : "";
         var psCommand = $"{prefix}-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{full}\" {psArguments}".Trim();
-        _audit.Write($"Run PowerShell: {relativePath} {psArguments} keepConsole={keepConsoleOpen}");
+        _audit.Write($"Run PowerShell 5.1: {relativePath} {psArguments} keepConsole={keepConsoleOpen}");
         if (elevated)
             return RunElevatedPowerShellViaCmd(full, psCommand, keepConsoleOpen);
-        return RunProcess("powershell.exe", false, psCommand, isExecutablePath: false, keepConsoleOpen);
+        return RunProcess(WindowsPowerShell51Path, false, psCommand, isExecutablePath: false, keepConsoleOpen);
     }
 
     public (bool Success, string Message) RunPowerShellCapture(string relativePath, string psArguments)
@@ -53,7 +60,7 @@ public sealed class ScriptRunner
         var args = $"-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{full}\" {psArguments}".Trim();
         try
         {
-            var psi = new ProcessStartInfo("powershell.exe", args)
+            var psi = new ProcessStartInfo(WindowsPowerShell51Path, args)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -99,7 +106,7 @@ public sealed class ScriptRunner
     {
         var scriptDir = Path.GetDirectoryName(scriptFullPath) ?? _repoRoot;
         var cmdFlag = keepConsoleOpen ? "/k" : "/c";
-        var cmdArgs = $"{cmdFlag} cd /d \"{scriptDir}\" && powershell.exe {psCommand}";
+        var cmdArgs = $"{cmdFlag} cd /d \"{scriptDir}\" && \"{WindowsPowerShell51Path}\" {psCommand}";
         return RunProcess("cmd.exe", elevated: true, cmdArgs, isExecutablePath: true, keepConsoleOpen);
     }
 

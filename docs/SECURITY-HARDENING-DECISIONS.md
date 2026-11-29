@@ -5,7 +5,7 @@
 | **Audience** | Engineering / ops |
 | **Status** | Decided direction (implement in phases); Steam elevation model **revised 2026-11-27** |
 | **Date** | 2026-11-27 |
-| **Related** | [SECURITY-AUDIT.md](SECURITY-AUDIT.md), [APP-CONTROL-RENTAL.md](APP-CONTROL-RENTAL.md), `scripts/runtime/Steam-LibraryAcl.ps1`, pipe `NextGPUControl` / `NextGPU.Launcher --play-elevated` |
+| **Related** | [SECURITY-SETUP-GUIDE.md](SECURITY-SETUP-GUIDE.md) (ops steps / Security UI), [SECURITY-AUDIT.md](SECURITY-AUDIT.md), [APP-CONTROL-RENTAL.md](APP-CONTROL-RENTAL.md), `scripts/runtime/Steam-LibraryAcl.ps1`, pipe `NextGPUControl` / `NextGPU.Launcher --play-elevated` |
 
 This document records **what we discussed and locked in**. Prefer this over older notes when they conflict (including older “Steam always NextGPU-Admin” wording in [APP-CONTROL-RENTAL.md](APP-CONTROL-RENTAL.md)).
 

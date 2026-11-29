@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -12,10 +14,12 @@ public partial class SecurityPage : Page
     private const string NextGpuServiceName = "NextGPUService";
     private const string NextGpuServiceInstallScript = @"apps\NextGPU\NextGPU.Service\Install-NextGPUService.ps1";
     private const string NextGpuServiceUninstallScript = @"apps\NextGPU\NextGPU.Service\Uninstall-NextGPUService.ps1";
+    private const string SetupGuideRelativePath = @"docs\SECURITY-SETUP-GUIDE.md";
 
     public SecurityPage()
     {
         InitializeComponent();
+        AttachSetupGuides();
         BuildStatus();
         BuildAccounts();
         BuildService();
@@ -24,6 +28,158 @@ public partial class SecurityPage : Page
         BuildAppControl();
         BuildVerify();
         RefreshChips();
+    }
+
+    private void AttachSetupGuides()
+    {
+        try
+        {
+            var full = LoadSetupGuideText();
+            AttachGuide(StatusGuideHost, "Setup guide — Status", ExtractGuideSection(full, "status"), expanded: false);
+            AttachGuide(HostGuideHost, "Setup guide — 1. Host (P0)", ExtractGuideSection(full, "host"), expanded: true);
+            AttachGuide(SteamGuideHost, "Setup guide — 2. Steam & session", ExtractGuideSection(full, "steam"), expanded: true);
+            AttachGuide(AppControlGuideHost, "Setup guide — 3. App control", ExtractGuideSection(full, "appcontrol"), expanded: true);
+            AttachGuide(VerifyGuideHost, "Setup guide — 4. Verify", ExtractGuideSection(full, "verify"), expanded: true);
+        }
+        catch (Exception ex)
+        {
+            // Keep the Security page usable even if guide chrome fails to build.
+            System.Diagnostics.Debug.WriteLine($"AttachSetupGuides failed: {ex}");
+        }
+    }
+
+    private void AttachGuide(Panel host, string header, string body, bool expanded)
+    {
+        var expander = new Expander
+        {
+            Header = header,
+            IsExpanded = expanded,
+            Foreground = UiLayoutHelper.GetBrush("TextBrush")
+        };
+
+        var box = new TextBox
+        {
+            Text = string.IsNullOrWhiteSpace(body) ? "(Guide section missing — open SECURITY-SETUP-GUIDE.md.)" : body.Trim(),
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            AcceptsReturn = true,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = 260,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Foreground = UiLayoutHelper.GetBrush("SecondaryTextBrush"),
+            FontSize = 12,
+            Padding = new Thickness(0)
+        };
+
+        var openBtn = new Button
+        {
+            Content = "Open this guide in Notepad",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(12, 6, 12, 6),
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        var secondaryStyle = UiLayoutHelper.GetStyle("SecondaryButton");
+        if (secondaryStyle is not null)
+            openBtn.Style = secondaryStyle;
+        openBtn.Click += (_, _) => OpenSetupGuideFile();
+
+        var inner = new StackPanel();
+        inner.Children.Add(box);
+        inner.Children.Add(openBtn);
+
+        var border = new Border
+        {
+            Background = UiLayoutHelper.GetBrush("CardAltBrush"),
+            BorderBrush = UiLayoutHelper.GetBrush("BorderSubtleBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = inner
+        };
+
+        expander.Content = border;
+        host.Children.Add(expander);
+    }
+
+    private static string? ResolveSetupGuidePath()
+    {
+        var repo = App.Session.RepoRoot;
+        if (string.IsNullOrWhiteSpace(repo))
+            return null;
+        var path = Path.Combine(repo, SetupGuideRelativePath);
+        return File.Exists(path) ? path : null;
+    }
+
+    private static string LoadSetupGuideText()
+    {
+        var path = ResolveSetupGuidePath();
+        if (path is null)
+            return string.Empty;
+        try
+        {
+            return File.ReadAllText(path, Encoding.UTF8);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string ExtractGuideSection(string fullMarkdown, string sectionId)
+    {
+        if (string.IsNullOrEmpty(fullMarkdown))
+            return string.Empty;
+
+        var start = $"<!-- SECTION:{sectionId} -->";
+        var end = $"<!-- /SECTION:{sectionId} -->";
+        var i = fullMarkdown.IndexOf(start, StringComparison.Ordinal);
+        if (i < 0)
+            return string.Empty;
+        i += start.Length;
+        var j = fullMarkdown.IndexOf(end, i, StringComparison.Ordinal);
+        if (j < 0)
+            j = fullMarkdown.Length;
+
+        var slice = fullMarkdown[i..j].Trim();
+        // Light cleanup so the in-app reader is plain text friendly.
+        slice = Regex.Replace(slice, @"^#+\s*", "", RegexOptions.Multiline);
+        slice = Regex.Replace(slice, @"\|[^\r\n]*\|", m =>
+        {
+            var cells = m.Value.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (cells.Length == 0) return string.Empty;
+            if (cells.All(c => c.All(ch => ch is '-' or ':' or ' '))) return string.Empty;
+            return string.Join(" — ", cells);
+        });
+        slice = Regex.Replace(slice, @"\*\*([^*]+)\*\*", "$1");
+        slice = Regex.Replace(slice, @"^\|[-: |]+\|\s*$", "", RegexOptions.Multiline);
+        slice = Regex.Replace(slice, @"\n{3,}", "\n\n");
+        return slice.Trim();
+    }
+
+    private void OpenFullGuideButton_OnClick(object sender, RoutedEventArgs e) => OpenSetupGuideFile();
+
+    private static void OpenSetupGuideFile()
+    {
+        var path = ResolveSetupGuidePath();
+        if (path is null)
+        {
+            MessageBox.Show(
+                $"Could not find {SetupGuideRelativePath}. Configure the repo root on the Dashboard.",
+                "NextGPU", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "NextGPU", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void BuildStatus()
@@ -38,25 +194,25 @@ public partial class SecurityPage : Page
 
     private void BuildAccounts()
     {
-        AddAction(AccountsPanel, "Setup NextGPU-Admin",
+        AddAction(AccountsPanel, "1.1 Setup NextGPU-Admin",
             "Create the local Admin account and store admincred.dat (password dialog).",
             (_, _) =>
             {
                 NextGpuAdminSetupDialog.Show(Window.GetWindow(this));
                 RefreshChips();
             });
-        ActionPageTools.AddPowerShellButton(AccountsPanel, "Create nextGPU-steam",
+        ActionPageTools.AddPowerShellButton(AccountsPanel, "1.2 Create nextGPU-steam",
             @"scripts\runtime\Install-NextGpuSteamUser.ps1", "", keepConsoleOpen: true,
             helpText: "Local non-admin Steam identity; password stored in steam-user.cred.");
-        ActionPageTools.AddPowerShellButton(AccountsPanel, "Create / repair nextGPU (renter)",
+        ActionPageTools.AddPowerShellButton(AccountsPanel, "1.3 Create / repair nextGPU (renter)",
             @"scripts\provisioning\Ensure-NextGpuRestrictedGroup.ps1", "", keepConsoleOpen: true,
-            helpText: "Ensure the rental nextGPU account is in NextGPURestricted (does not set a password).");
+            helpText: "Create nextGPU if missing (no password), add to Users + NextGPURestricted.");
     }
 
     private void BuildService()
     {
         RefreshServiceStatus();
-        ActionPageTools.AddPrimaryPowerShellButton(ServicePanel, "Install / re-register NextGPUService",
+        ActionPageTools.AddPrimaryPowerShellButton(ServicePanel, "1.4 Install / re-register NextGPUService",
             NextGpuServiceInstallScript, keepConsoleOpen: true,
             helpText: "Install or repair the Windows service (pipe elevate / Steam launch).");
         AddAction(ServicePanel, "Start service", "Start NextGPUService.",
@@ -146,94 +302,94 @@ public partial class SecurityPage : Page
 
     private void BuildHost()
     {
-        ActionPageTools.AddPowerShellButton(HostPanel, "Lock Sunshine (ACL)",
+        ActionPageTools.AddPowerShellButton(HostPanel, "1.5 Lock Sunshine (ACL)",
             @"scripts\runtime\Lock-SunshineSecurity.ps1", "-AclOnly", keepConsoleOpen: true,
             helpText: "Admin+SYSTEM only on Sunshine config and install roots.");
-        AddConfirmed(HostPanel, "Rotate Sunshine Web UI password",
+        AddConfirmed(HostPanel, "1.6 Rotate Sunshine Web UI password",
             @"scripts\runtime\Lock-SunshineSecurity.ps1", "-RotateCredentials",
             "Generate a new unique Sunshine Web UI password on this host?",
             "Stores the new Web UI secret under ProgramData (DPAPI).");
-        ActionPageTools.AddPowerShellButton(HostPanel, "Lock service paths",
+        ActionPageTools.AddPowerShellButton(HostPanel, "1.7 Lock service paths",
             @"scripts\runtime\Lock-NextGpuServicePaths.ps1", "", keepConsoleOpen: true,
             helpText: "Users get Read+Execute on NextGPU and Sunshine folders, not Modify.");
-        ActionPageTools.AddPowerShellButton(HostPanel, "Apply rental UAC policy",
+        ActionPageTools.AddPowerShellButton(HostPanel, "1.8 Apply rental UAC policy",
             @"scripts\runtime\Set-NextGpuRentalUacPolicy.ps1", "-Action Apply", keepConsoleOpen: true,
             helpText: "ConsentPromptBehaviorUser=0 so the renter cannot drive an Admin UAC prompt.");
-        AddConfirmed(HostPanel, "Rotate per-host Admin secret",
+        AddConfirmed(HostPanel, "1.9 Rotate per-host Admin secret",
             @"scripts\runtime\New-NextGpuPerHostAdminSecret.ps1", "-Rotate",
             "Replace the NextGPU-Admin password on this machine? Steam/service elevate will use the new secret.",
             "Writes admincred.dat (DPAPI LocalMachine) and updates the local Admin account if present.");
-        ActionPageTools.AddPowerShellButton(HostPanel, "Check secret locations",
+        ActionPageTools.AddPowerShellButton(HostPanel, "1.10 Check secret locations",
             @"scripts\runtime\Test-NextGpuSecretLocations.ps1", "", keepConsoleOpen: true,
             helpText: "Fails if admincred is missing or secrets sit under user-writable folders.");
     }
 
     private void BuildSteam()
     {
-        ActionPageTools.AddPowerShellButton(SteamPanel, "Create nextGPU-steam",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.1 Create nextGPU-steam",
             @"scripts\runtime\Install-NextGpuSteamUser.ps1", "", keepConsoleOpen: true,
             helpText: "Local non-admin Steam identity; password stored in steam-user.cred.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "Grant Steam library ACL (steam user)",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.2 Grant Steam library ACL (steam user)",
             @"scripts\runtime\Grant-SteamLibrarySteamUserAcl.ps1", "-IncludeAdmin", keepConsoleOpen: true,
             helpText: "Modify for nextGPU-steam on games and staging; deny write for nextGPU; deny new folders on common.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "Isolate profiles",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.3 Isolate profiles",
             @"scripts\runtime\Set-NextGpuProfileIsolation.ps1", "", keepConsoleOpen: true,
             helpText: "Deny nextGPU-steam on C:\\Users\\nextGPU and nextGPU on the steam profile.");
-        AddConfirmed(SteamPanel, "Deny interactive Admin logon",
+        AddConfirmed(SteamPanel, "2.4 Deny interactive Admin logon",
             @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "",
             "Deny console/RDP logon for NextGPU-Admin only? NextGPU-Authority (ops RDP) stays allowed.",
             "Blocks interactive logon for NextGPU-Admin only. Does not touch NextGPU-Authority — keep using Authority for RDP setup.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "Start Steam as nextGPU-steam",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.5 Start Steam as nextGPU-steam",
             @"scripts\runtime\Start-NextGpuSteamClient.ps1", "", keepConsoleOpen: true,
             helpText: "Uses the DPAPI steam-user secret. Does not elevate Steam.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "Show session AppID",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.6 Show session AppID",
             @"scripts\runtime\Set-NextGpuSessionAppId.ps1", "-Status", keepConsoleOpen: true,
             helpText: "Reads %ProgramData%\\nextGPU\\session-appid.txt.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "Clear session AppID",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.7 Clear session AppID",
             @"scripts\runtime\Set-NextGpuSessionAppId.ps1", "-Clear", keepConsoleOpen: true,
             helpText: "Unbinds the rental AppID gate.");
     }
 
     private void BuildAppControl()
     {
-        ActionPageTools.AddPowerShellButton(AppControlPanel, "AppLocker paths (Audit)",
+        ActionPageTools.AddPowerShellButton(AppControlPanel, "3.1 Enable AppID services",
+            @"scripts\appcontrol\Enable-NextGpuAppControlServices.ps1", "", keepConsoleOpen: true,
+            helpText: "Starts Application Identity for AppLocker / Managed Installer.");
+        ActionPageTools.AddPowerShellButton(AppControlPanel, "3.2 AppLocker paths (Audit)",
             @"scripts\appcontrol\Apply-NextGpuAppControl.ps1", "-Profile UserPaths -Enforcement Audit", keepConsoleOpen: true,
             helpText: "Deny exact nextGPU. Allow=* for all Administrators; NextGPU-Admin excluded from ops shells.");
-        AddConfirmed(AppControlPanel, "AppLocker paths (Enforce)",
-            @"scripts\appcontrol\Apply-NextGpuAppControl.ps1", "-Profile UserPaths -Enforcement Enforce",
-            "Enforce path execute-deny for nextGPU? All Administrators (e.g. renamed Authority) keep Allow=* except NextGPU-Admin shells.",
-            "Allow=Administrators group; Deny=nextGPU; NextGPU-Admin shell tools Denied.");
-        ActionPageTools.AddPowerShellButton(AppControlPanel, "LOLBin deny (Audit)",
+        ActionPageTools.AddPowerShellButton(AppControlPanel, "3.3 LOLBin deny (Audit)",
             @"scripts\appcontrol\Apply-NextGpuAppControl.ps1", "-Profile LolBin -Enforcement Audit", keepConsoleOpen: true,
             helpText: "LOLBin Deny for exact user nextGPU only.");
-        AddConfirmed(AppControlPanel, "Shell deny cmd/powershell (Audit)",
+        AddConfirmed(AppControlPanel, "3.4 Shell deny cmd/powershell (Audit)",
             @"scripts\appcontrol\Apply-NextGpuAppControl.ps1", "-Profile Shell -Enforcement Audit",
             "Audit shell deny for nextGPU + exclude NextGPU-Admin shells? Other Administrators stay allowed.",
             "Allow=all Administrators; Deny shells for nextGPU and NextGPU-Admin only.");
-        AddConfirmed(AppControlPanel, "Shell deny (Enforce)",
+        ActionPageTools.AddPowerShellButton(AppControlPanel, "3.5 Enable PowerShell CLM for nextGPU",
+            @"scripts\appcontrol\Enable-NextGpuConstrainedLanguage.ps1", "", keepConsoleOpen: true,
+            helpText: "CLM for nextGPU hive only. Refuses Authority/Admin.");
+        AddConfirmed(AppControlPanel, "3.6 AppLocker paths (Enforce)",
+            @"scripts\appcontrol\Apply-NextGpuAppControl.ps1", "-Profile UserPaths -Enforcement Enforce",
+            "Enforce path execute-deny for nextGPU? All Administrators (e.g. renamed Authority) keep Allow=* except NextGPU-Admin shells.",
+            "Allow=Administrators group; Deny=nextGPU; NextGPU-Admin shell tools Denied.");
+        AddConfirmed(AppControlPanel, "3.7 Shell deny (Enforce)",
             @"scripts\appcontrol\Apply-NextGpuAppControl.ps1", "-Profile Shell -Enforcement Enforce",
             "ENFORCE shell deny? Log on as any Administrator except NextGPU-Admin (e.g. Authority), then confirm powershell still opens.",
             "Test Audit first. NextGPU-Admin has no interactive logon and shell Deny.");
         ActionPageTools.AddPowerShellButton(AppControlPanel, "Clear AppLocker (emergency)",
             @"scripts\appcontrol\Clear-NextGpuAppControl.ps1", "", keepConsoleOpen: true,
             helpText: "Set Exe/Script AppLocker to NotConfigured. Use if Enforce locked a session.");
-        ActionPageTools.AddPowerShellButton(AppControlPanel, "Enable PowerShell CLM for nextGPU",
-            @"scripts\appcontrol\Enable-NextGpuConstrainedLanguage.ps1", "", keepConsoleOpen: true,
-            helpText: "CLM for nextGPU hive only. Refuses Authority/Admin.");
-        ActionPageTools.AddPowerShellButton(AppControlPanel, "Enable AppID services",
-            @"scripts\appcontrol\Enable-NextGpuAppControlServices.ps1", "", keepConsoleOpen: true,
-            helpText: "Starts Application Identity for AppLocker / Managed Installer.");
     }
 
     private void BuildVerify()
     {
-        ActionPageTools.AddPowerShellButton(VerifyPanel, "Run pre-session verify",
+        ActionPageTools.AddPowerShellButton(VerifyPanel, "4.1 Run pre-session verify",
             @"scripts\runtime\Invoke-PreSessionVerify.ps1", "", keepConsoleOpen: true,
             helpText: "Fail means do not admit the rental.");
-        ActionPageTools.AddPowerShellButton(VerifyPanel, "Refresh verify baseline",
+        ActionPageTools.AddPowerShellButton(VerifyPanel, "4.2 Refresh verify baseline",
             @"scripts\runtime\Invoke-PreSessionVerify.ps1", "-RefreshBaseline", keepConsoleOpen: true,
             helpText: "After a known Steam update, rewrite baseline fingerprints.");
-        AddConfirmed(VerifyPanel, "Queue EndSession recreate (3 users)",
+        AddConfirmed(VerifyPanel, "4.3 Queue EndSession recreate (3 users)",
             @"scripts\runtime\Request-NextGpuEndSessionReset.ps1", "",
             "Queue recreate of nextGPU, nextGPU-steam, and NextGPU-Admin at next startup recovery?",
             "Sets endsession-reset-pending for the boot recovery task.");

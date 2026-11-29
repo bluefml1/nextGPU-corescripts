@@ -10,6 +10,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'AppLocker-Common.ps1')
+Invoke-NextGpuRequireWindowsPowerShell51 -ScriptPath $PSCommandPath -BoundParameters $PSBoundParameters
+Import-NextGpuAppLockerModule
+
 $xml = @'
 <AppLockerPolicy Version="1">
   <RuleCollection Type="Exe" EnforcementMode="NotConfigured" />
