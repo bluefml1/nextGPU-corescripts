@@ -65,52 +65,97 @@ function Get-BundleRoot {
     return $deploy
 }
 
+function Quote-Arg([string]$s) {
+    if ($null -eq $s) { return '""' }
+    if ($s -match '[\s"]') { return '"' + ($s -replace '"', '""') + '"' }
+    return $s
+}
+
 function Invoke-BundleFile {
     param(
         [Parameter(Mandatory)][string]$FileName,
-        [string[]]$ArgumentList = @()
+        [string[]]$ArgumentList = @(),
+        [switch]$SoftFail
     )
     $root = Get-BundleRoot
     $path = Join-Path $root $FileName
     if (-not (Test-Path -LiteralPath $path)) {
         Write-RollLog "WARN: bundle script missing: $path"
+        if ($SoftFail) { [void]$skip.Add("missing:$FileName"); return $true }
         [void]$fail.Add("missing:$FileName")
         return $false
     }
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $argLine = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $path) + $ArgumentList
+    # Single ArgumentList string — PS 5.1 Start-Process array form is unreliable.
+    $parts = @(
+        '-NoLogo', '-NoProfile', '-NonInteractive',
+        '-ExecutionPolicy', 'Bypass',
+        '-File', (Quote-Arg $path)
+    ) + @($ArgumentList | ForEach-Object { Quote-Arg $_ })
+    $argLine = $parts -join ' '
     $p = Start-Process -FilePath $ps -ArgumentList $argLine -Wait -PassThru -WindowStyle Hidden
     $code = 0
     if ($null -ne $p -and $null -ne $p.ExitCode) { $code = [int]$p.ExitCode }
     Write-RollLog ("Bundle {0} exit={1}" -f $FileName, $code)
     if ($code -eq 0) { [void]$done.Add($FileName); return $true }
+    if ($SoftFail) {
+        Write-RollLog ("Bundle soft-fail OK to continue: {0}" -f $FileName)
+        [void]$skip.Add("${FileName}:exit$code")
+        return $true
+    }
     [void]$fail.Add("${FileName}:exit$code")
     return $false
 }
 
-function Restore-PathInheritance {
-    param([string]$Path, [switch]$RecurseChildren)
+function Set-AdminSystemFileAcl {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+            $id = New-Object System.Security.Principal.SecurityIdentifier($sid)
+            $rights = if (Test-Path -LiteralPath $Path -PathType Container) {
+                [System.Security.AccessControl.FileSystemRights]::FullControl
+            } else {
+                [System.Security.AccessControl.FileSystemRights]::FullControl
+            }
+            $inherit = if (Test-Path -LiteralPath $Path -PathType Container) {
+                [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+            } else {
+                [System.Security.AccessControl.InheritanceFlags]::None
+            }
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                $id, $rights, $inherit, 'None', 'Allow')))
+        }
+        Set-Acl -LiteralPath $Path -AclObject $acl
+        Write-RollLog "Re-locked SYSTEM+Admins: $Path"
+        [void]$done.Add("resecure:$Path")
+    }
+    catch {
+        Write-RollLog ("Re-lock WARN {0}: {1}" -f $Path, $_.Exception.Message)
+    }
+}
+
+function Reset-TreeAcl {
+    <#
+      Undo Lock-SunshineSecurity / Lock-NextGpuServicePaths: reset NTFS ACL to inherited
+      from parent for the whole tree (matches 1.5 / 1.7).
+    #>
+    param([string]$Path)
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
     try {
+        # Re-enable inheritance on the root first, then reset descendants.
         $acl = Get-Acl -LiteralPath $Path
         $acl.SetAccessRuleProtection($false, $true)
         Set-Acl -LiteralPath $Path -AclObject $acl
-        Write-RollLog "Inheritance ON: $Path"
-        [void]$done.Add("acl-inherit:$Path")
-        if ($RecurseChildren) {
-            Get-ChildItem -LiteralPath $Path -Directory -ErrorAction SilentlyContinue | Select-Object -First 50 | ForEach-Object {
-                try {
-                    $c = Get-Acl -LiteralPath $_.FullName
-                    $c.SetAccessRuleProtection($false, $true)
-                    Set-Acl -LiteralPath $_.FullName -AclObject $c
-                }
-                catch { }
-            }
-        }
+        & icacls.exe $Path /reset /T /C /Q 2>$null | Out-Null
+        Write-RollLog "ACL reset /T (undo 1.5/1.7): $Path"
+        [void]$done.Add("acl-reset:$Path")
     }
     catch {
-        Write-RollLog ("Inheritance FAIL {0}: {1}" -f $Path, $_.Exception.Message)
-        [void]$fail.Add("acl-inherit:$Path")
+        Write-RollLog ("ACL reset FAIL {0}: {1}" -f $Path, $_.Exception.Message)
+        [void]$fail.Add("acl-reset:$Path")
     }
 }
 
@@ -155,6 +200,7 @@ catch {
     Write-RollLog ("RDP ERROR: {0}" -f $_.Exception.Message)
     [void]$fail.Add('RDP')
 }
+# Hard fail (not SoftFail): deny-logon clear is critical for RDP recovery; non-zero feeds RestartOnFailure.
 $null = Invoke-BundleFile -FileName 'Set-NextGpuDenyInteractiveLogon.ps1'
 
 # ----- Tab 1 Host: 1.5 / 1.7 path ACL locks -----
@@ -168,7 +214,16 @@ if (-not $SkipServicePathAcl) {
         $pd
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     foreach ($r in $lockRoots) {
-        Restore-PathInheritance -Path $r -RecurseChildren:($r -notlike '*\nextGPU')
+        Reset-TreeAcl -Path $r
+    }
+    # After /reset on ProgramData\nextGPU, secrets would be world-readable via inheritance.
+    # Re-lock DPAPI stores + rollback bundle to SYSTEM+Administrators only.
+    foreach ($secretName in @('admincred.dat', 'steam-user.cred', 'sunshine-webui.cred')) {
+        Set-AdminSystemFileAcl -Path (Join-Path $pd $secretName)
+    }
+    $bundleDir = Join-Path $pd 'security-rollback'
+    if (Test-Path -LiteralPath $bundleDir) {
+        Set-AdminSystemFileAcl -Path $bundleDir
     }
 }
 else {
@@ -258,7 +313,8 @@ else {
 
 # ----- Tab 3 App control: 3.2-3.7 AppLocker + 3.5 CLM -----
 Write-RollLog '--- Tab3 App control: AppLocker + CLM ---'
-$null = Invoke-BundleFile -FileName 'Clear-NextGpuAppControl.ps1'
+# SoftFail: SKU without AppLocker module still gets SrpV2 wipe below.
+$null = Invoke-BundleFile -FileName 'Clear-NextGpuAppControl.ps1' -SoftFail
 try {
     $srp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2'
     if (Test-Path -LiteralPath $srp) {
@@ -279,7 +335,8 @@ catch {
     Write-RollLog ("AppLocker registry WARN: {0}" -f $_.Exception.Message)
 }
 
-$null = Invoke-BundleFile -FileName 'Enable-NextGpuConstrainedLanguage.ps1' -ArgumentList @('-Disable')
+# SoftFail: missing profile or nextGPU logged-on must not abort the whole rollback.
+$null = Invoke-BundleFile -FileName 'Enable-NextGpuConstrainedLanguage.ps1' -ArgumentList @('-Disable') -SoftFail
 [void]$skip.Add('3.1 AppIDSvc left running (needed for AppLocker clear; not a lockout risk)')
 
 # ----- IFEO (related elevate path; clear NextGPU.Launcher debuggers) -----
@@ -349,4 +406,17 @@ if ($fail.Count -gt 0) {
 }
 Write-RollLog '=== NextGPU security rollback done ==='
 Write-RollLog ("Log: {0}" -f $log)
+
+# Non-zero only for critical unlock failures so Task Scheduler RestartOnFailure retries.
+$critical = @(
+    $fail | Where-Object {
+        $_ -eq 'RDP' -or
+        $_ -like 'Set-NextGpuDenyInteractiveLogon*' -or
+        $_ -like 'missing:Set-NextGpuDenyInteractiveLogon*'
+    }
+)
+if ($critical.Count -gt 0) {
+    Write-RollLog ("CRITICAL FAIL -> exit 1 (restart-on-failure): {0}" -f ($critical -join ', '))
+    exit 1
+}
 exit 0

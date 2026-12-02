@@ -172,7 +172,8 @@ $bootDelay = 'PT{0}M' -f $DelayMinutes
 $repInterval = 'PT{0}M' -f $RepeatMinutes
 # Indefinite repetition (1 year rolling; task stays until Unregister)
 $repDuration = 'P3650D'
-$startBoundary = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss")
+# UTC with Z — required for reliable TimeTrigger scheduling
+$startBoundary = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 
 $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
@@ -252,12 +253,15 @@ if ($existing) {
 }
 
 try {
-    Register-ScheduledTask -TaskName $taskName -Xml (Get-Content -LiteralPath $xmlPath -Raw) -Force | Out-Null
+    # Read UTF-16 XML as written (Get-Content can corrupt encoding on some hosts)
+    $xmlText = [System.IO.File]::ReadAllText($xmlPath, [System.Text.Encoding]::Unicode)
+    Register-ScheduledTask -TaskName $taskName -Xml $xmlText -Force | Out-Null
 }
 catch {
-    # Fallback: schtasks /Create /XML
     Write-Warning "Register-ScheduledTask -Xml failed: $($_.Exception.Message) — trying schtasks.exe"
-    $create = Start-Process -FilePath 'schtasks.exe' -ArgumentList @('/Create', '/TN', $taskName, '/XML', $xmlPath, '/F') -Wait -PassThru -WindowStyle Hidden
+    $create = Start-Process -FilePath 'schtasks.exe' `
+        -ArgumentList "/Create /TN `"$taskName`" /XML `"$xmlPath`" /F" `
+        -Wait -PassThru -WindowStyle Hidden
     if ($create.ExitCode -ne 0) {
         throw "Failed to register task (exit $($create.ExitCode))"
     }
