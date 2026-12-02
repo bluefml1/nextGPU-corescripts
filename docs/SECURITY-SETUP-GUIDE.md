@@ -18,11 +18,35 @@ Use this tab after other steps — it does not harden the host by itself.
 2. Click **Update chips** — Sunshine / UAC / Verify should move toward **Pass**.
 3. Open security logs if a step failed.
 
+### Backup (RDP-only break-glass)
+
+If the host is reachable **only via RDP**, arm Backup **before** applying harden:
+
+| Action | Effect |
+| ------ | ------ |
+| **Backup — arm always-on security rollback** | Registers `nextGPU-SecurityRollbackBoot` as **NT AUTHORITY\SYSTEM** (SID S-1-5-18). Deploys `%ProgramData%\nextGPU\security-rollback\`. **Always runs while armed:** AtStartup+5 min, **and every 30 min**, Enabled, StartWhenAvailable, restart-on-failure (5×1 min). Not Admin / not any RDP user. |
+| **Backup — status / unregister** | Confirm Enabled + SYSTEM principal; remove when harden is stable. |
+| **Backup — run rollback now (as SYSTEM)** | Re-enable if Disabled, then `Start-ScheduledTask` (SYSTEM, not your RDP token). |
+
+Rollback covers **Security tabs 1–4**:
+
+| Tab | Rolled back |
+| --- | ----------- |
+| **1 Host** | RDP on; clear deny-interactive/RDP; restore Sunshine/NextGPU/ProgramData path inheritance; UAC user prompt → 3 |
+| **2 Steam** | `session-appid` → off; remove nextGPU / nextGPU-steam / NextGPU-Admin ACEs on libraries + profiles |
+| **3 App control** | AppLocker NotConfigured + remove SrpV2; disable nextGPU CLM; clear IFEO Debuggers pointing at NextGPU.Launcher |
+| **4 Verify** | Delete `endsession-reset-pending.flag`; delete `verify\last-result.json` |
+
+**Not** undone (on purpose): local accounts, NextGPUService install, Sunshine/Admin **password rotates**, `verify\baseline.json`. Machine-wide — independent of who is logged on.
+
+**Warning:** While armed, rollback **keeps re-applying** (boot + interval). You cannot keep harden sticky until you **Unregister**.
+
 **Pass criteria before admitting a renter**
 
 - Sunshine chip **Pass** (Web UI secret present under ProgramData).
 - UAC chip **Pass** (`ConsentPromptBehaviorUser = 0`).
 - Verify chip **Pass** (pre-session verify OK).
+- Boot rollback task **unregistered** (or you intentionally keep it for soak testing).
 
 Related: Status tab actions only. Full gate is **4. Verify**.
 <!-- /SECTION:status -->
@@ -65,19 +89,18 @@ Use Start/Stop/Restart only for ops. Open the dedicated Service page for smoke t
 <!-- SECTION:steam -->
 ## 2. Steam & session
 
-Goal: Steam runs as **nextGPU-steam**; renter has no useful library rights; Admin has no interactive logon.
+Goal: Steam runs as **nextGPU-steam**; renter has no useful library rights. **Do not deny RDP/interactive logon** for NextGPU-Admin (retired — use recovery clear only if an old policy locked the host).
 
 | Step | Action | Notes |
 | ---- | ------ | ----- |
 | **2.1** | Create nextGPU-steam | Skip if already done in 1.2. |
 | **2.2** | Grant Steam library ACL | Modify for steam user; deny write for `nextGPU`; deny new folders on `common`. ACL on large libraries can take a long time. |
 | **2.3** | Isolate profiles | Cross-profile deny between `nextGPU` and `nextGPU-steam`. |
-| **2.4** | Deny interactive Admin logon | **NextGPU-Admin only.** Authority / other Administrators keep RDP. |
-| **2.5** | Start Steam as nextGPU-steam | Smoke: Steam UI without Admin. |
-| **2.6** | Show session AppID | Reads `%ProgramData%\nextGPU\session-appid.txt`. |
-| **2.7** | Clear session AppID | Unbind gate between rentals. |
+| **2.4** | Start Steam as nextGPU-steam | Smoke: Steam UI without Admin. |
+| **2.5** | Show session AppID | Reads `%ProgramData%\nextGPU\session-appid.txt`. |
+| **2.6** | Clear session AppID | Unbind gate between rentals. |
 
-**Done when:** Steam updates/plays as steam user; renter cannot write library; Admin cannot RDP/console.
+**Done when:** Steam updates/plays as steam user; renter cannot write library.
 <!-- /SECTION:steam -->
 
 <!-- SECTION:appcontrol -->
@@ -128,7 +151,7 @@ Open the verify log if 4.1 fails. Fix Host/Steam/App control, then re-run 4.1 un
 | ------- | ---- | --------------- | ----- |
 | **nextGPU** | Renter | Yes | Restricted group; AppLocker/CLM target |
 | **nextGPU-steam** | Steam UI / update | Prefer no desktop | Library Modify; not in NextGPURestricted |
-| **NextGPU-Admin** | Service elevate only | **No** | Shell Deny in AppLocker |
+| **NextGPU-Admin** | Service elevate | **Yes** (deny RDP retired) | Prefer Service elevate; AppLocker may still Deny shells |
 | **Administrators** (e.g. Authority) | Ops setup | Yes | AppLocker Allow=* |
 
 ## Related docs

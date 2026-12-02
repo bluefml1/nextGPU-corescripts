@@ -190,6 +190,36 @@ public partial class SecurityPage : Page
         ActionPageTools.AddOpenLogsButton(StatusPanel, "Open security logs", "security-service-paths.log");
         AddAction(StatusPanel, "Update chips", "Read Sunshine / UAC / verify status from local files.",
             (_, _) => RefreshChips());
+
+        AddConfirmed(StatusPanel, "Backup — arm always-on security rollback",
+            @"scripts\runtime\Register-NextGpuSecurityRollbackTask.ps1", "-Action Register -DelayMinutes 5 -RepeatMinutes 30",
+            "Arm ALWAYS-ON break-glass task nextGPU-SecurityRollbackBoot as NT AUTHORITY\\SYSTEM?\n\n" +
+            "While registered it keeps running:\n" +
+            "- Every boot, after 5 minutes\n" +
+            "- Every 30 minutes\n" +
+            "- Restart up to 5 times if a run fails\n\n" +
+            "Each run rolls back ALL Security-tab harden:\n" +
+            "Host: RDP, deny-logon, Sunshine/service path ACL, UAC\n" +
+            "Steam: session AppID, library/profile ACL\n" +
+            "App control: AppLocker, CLM, NextGPU IFEO\n" +
+            "Verify: EndSession pending + verify last-result\n" +
+            "(Keeps accounts, NextGPUService, rotated passwords.)\n\n" +
+            "SYSTEM is not Admin / not your RDP user. Arm BEFORE harden; Unregister when OK.",
+            "SYSTEM always-on rollback covering Security tabs 1-4. Scripts in ProgramData.");
+        ActionPageTools.AddPowerShellButton(StatusPanel, "Backup — status",
+            @"scripts\runtime\Register-NextGpuSecurityRollbackTask.ps1", "-Action Status", keepConsoleOpen: true,
+            helpText: "Show Enabled state, SYSTEM principal, last/next run, triggers.");
+        AddConfirmed(StatusPanel, "Backup — unregister (stop always-on)",
+            @"scripts\runtime\Register-NextGpuSecurityRollbackTask.ps1", "-Action Unregister",
+            "Remove nextGPU-SecurityRollbackBoot so rollback NO LONGER runs on boot/interval?",
+            "Stops the always-on break-glass schedule after harden is stable and RDP still works.");
+        AddConfirmed(StatusPanel, "Backup — run rollback now (as SYSTEM)",
+            @"scripts\runtime\Register-NextGpuSecurityRollbackTask.ps1", "-Action RunNow",
+            "Start nextGPU-SecurityRollbackBoot now as SYSTEM?\n\n" +
+            "Re-enables the task if it was Disabled, then Start-ScheduledTask (machine account — not your RDP user).\n" +
+            "Arm Backup first if the task is missing.",
+            "Demand-start the SYSTEM task; does not run under the interactive Admin token.");
+        ActionPageTools.AddOpenLogsButton(StatusPanel, "Open rollback log", "security-rollback.log");
     }
 
     private void BuildAccounts()
@@ -335,19 +365,18 @@ public partial class SecurityPage : Page
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.3 Isolate profiles",
             @"scripts\runtime\Set-NextGpuProfileIsolation.ps1", "", keepConsoleOpen: true,
             helpText: "Deny nextGPU-steam on C:\\Users\\nextGPU and nextGPU on the steam profile.");
-        AddConfirmed(SteamPanel, "2.4 Deny interactive Admin logon",
-            @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "",
-            "Deny console/RDP logon for NextGPU-Admin only? NextGPU-Authority (ops RDP) stays allowed.",
-            "Blocks interactive logon for NextGPU-Admin only. Does not touch NextGPU-Authority — keep using Authority for RDP setup.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "2.5 Start Steam as nextGPU-steam",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.4 Start Steam as nextGPU-steam",
             @"scripts\runtime\Start-NextGpuSteamClient.ps1", "", keepConsoleOpen: true,
             helpText: "Uses the DPAPI steam-user secret. Does not elevate Steam.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "2.6 Show session AppID",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.5 Show session AppID",
             @"scripts\runtime\Set-NextGpuSessionAppId.ps1", "-Status", keepConsoleOpen: true,
             helpText: "Reads %ProgramData%\\nextGPU\\session-appid.txt.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "2.7 Clear session AppID",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.6 Clear session AppID",
             @"scripts\runtime\Set-NextGpuSessionAppId.ps1", "-Clear", keepConsoleOpen: true,
             helpText: "Unbinds the rental AppID gate.");
+        ActionPageTools.AddPowerShellButton(SteamPanel, "Clear interactive/RDP deny (recovery)",
+            @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "", keepConsoleOpen: true,
+            helpText: "Retired feature: clears old NextGPU-Admin deny-logon/deny-RDP lists and restores Allow-RDP for Administrators.");
     }
 
     private void BuildAppControl()

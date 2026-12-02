@@ -45,7 +45,7 @@
                         <StackPanel>
                             <StackPanel x:Name="StatusGuideHost" Margin="0,0,0,12"/>
                             <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
-                                       Text="Overview only. Apply hardening in numbered tabs 1→4, then refresh chips here."/>
+                                       Text="Overview only. Apply hardening in numbered tabs 1→4, then refresh chips. Arm Backup (SYSTEM always-on) before harden if RDP is your only access — Unregister after the host is confirmed OK."/>
                             <StackPanel x:Name="StatusPanel"/>
                         </StackPanel>
                     </Border>
@@ -78,7 +78,7 @@
                         <StackPanel>
                             <StackPanel x:Name="SteamGuideHost" Margin="0,0,0,12"/>
                             <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
-                                       Text="Step 2 — nextGPU-steam, library ACL, profile isolation, deny Admin interactive logon, session AppID, Steam start."/>
+                                       Text="Step 2 — nextGPU-steam, library ACL, profile isolation, session AppID, Steam start (no RDP deny)."/>
                             <StackPanel x:Name="SteamPanel"/>
                         </StackPanel>
                     </Border>

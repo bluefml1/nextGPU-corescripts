@@ -12,10 +12,11 @@ Companion to [SECURITY-HARDENING-DECISIONS.md](SECURITY-HARDENING-DECISIONS.md).
 | 1a | Session AppID | `Set-NextGpuSessionAppId.ps1` | Eng |
 | 1a+ | Pre-session verify | `Invoke-PreSessionVerify.ps1` | Eng |
 | 1c | nextGPU-steam | `Install-NextGpuSteamUser.ps1` + `Grant-SteamLibrarySteamUserAcl.ps1` | Eng |
-| 1c+ | No interactive Admin | `Set-NextGpuDenyInteractiveLogon.ps1` | Ops |
+| 1c+ | ~~No interactive Admin~~ retired | `Set-NextGpuDenyInteractiveLogon.ps1` **clear only** (unlock RDP) | Ops |
 | 1d | IFEO | `Register-NextGpuGameIfeo.ps1` | Eng |
 | 2b/2b+/4 | AppLocker: Allow=Administrators; Deny=`nextGPU`; exclude `NextGPU-Admin` shells | `Apply-NextGpuAppControl.ps1` | Ops |
 | break-glass | Clear AppLocker if locked out | `Clear-NextGpuAppControl.ps1` or WinRE `Recover-AppLocker-WinRE.cmd` | Ops |
+| break-glass | Boot+5min full Security rollback (RDP-only) | `Register-NextGpuSecurityRollbackTask.ps1` + `Invoke-NextGpuSecurityRollback.ps1` (Security → Status → Backup) | Ops |
 | CLM | PowerShell CLM for nextGPU | `Enable-NextGpuConstrainedLanguage.ps1` | Ops |
 | A6 | Misconfig scan | Run Sysinternals accesschk against service bins on gold image | Ops |
 | A5 | Driver blocklist | Keep Microsoft vulnerable driver blocklist enabled (HVCI/CI) | Ops |
