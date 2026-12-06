@@ -181,8 +181,8 @@ Steam **only updates if its process can write the library**. That Write must **n
 
 ### 4.2 Interim (current shipping path)
 
-- Sunshine/Playnite may still elevate **`steam.exe -applaunch`** as NextGPU-Admin.
-- Migration end-state = §4.0 (Service + `nextGPU-steam` + hard-restrict `nextGPU`).
+- Sunshine `launchGame.ps1` now starts **`steam.exe -applaunch` as `nextGPU-steam`** (not NextGPU-Admin). Redeploy Sunshine scripts after pull.
+- Preferred end-state remains §4.0 (Service CreateProcessAsUser with `nextGPU-steam` token into the interactive session).
 
 ### 4.3 What ACL prevents / allows
 
@@ -373,11 +373,11 @@ Optional later: dedicated `docs/PRIV-ESC-CHECKLIST.md` mirroring A1–A12 with o
 | ----- | ---- | ----- |
 | **0** | Pipe F-01–F-03 hardening | Done in service code |
 | **0** | Steam library Admin ACL grant | Exists in scripts |
-| **0b / P0** | Sunshine harden (A9); service-folder ACL Admin+SYSTEM (A12); UAC user-elevate off (A10); per-host Admin secret/LAPS (C2); secret path verify | **To build** (locked priority) |
-| **1a** | Session AppID bind + pipe enforce | **To build** |
-| **1a+** | **Pre-session verify** script gate — fail ⇒ do not enter session; refresh baseline after controlled updates | **To build** (locked) |
-| **1b** | Session ACL narrow (**no** watchdog) + EndSession restore; wipe Steam profile; **recreate** `nextGPU` / `nextGPU-steam` / NextGPU-Admin | **To build** (locked) |
-| **1c** | Create `nextGPU-steam`; ACL grant that user + **hard-restrict `nextGPU`** on Steam/library; **block `nextGPU-steam` from other users’ folders** (ACL, password-agnostic); Service starts Steam as `nextGPU-steam`; stop default elevate of `steam.exe` | **To build** (locked flow) |
+| **0b / P0** | Sunshine harden (A9); service-folder ACL Admin+SYSTEM (A12); UAC user-elevate off (A10); per-host Admin secret/LAPS (C2); secret path verify | **Partial** — Security UI / `Lock-SunshineSecurity.ps1` + path ACL + UAC scripts exist; LAPS still ops |
+| **1a** | Session AppID bind + pipe enforce | **Partial** — `SessionAppIdGate` in Service; Sunshine `launchGame.ps1` binds `session-appid.txt` per launch |
+| **1a+** | **Pre-session verify** script gate — fail ⇒ do not enter session; refresh baseline after controlled updates | **Partial** — `startSession.ps1` calls `Invoke-NextGpuSunshineSecurityHooks -Phase StartSession` (verify + steam user + isolation) |
+| **1b** | Session ACL narrow (**no** watchdog) + EndSession restore; wipe Steam profile; **recreate** `nextGPU` / `nextGPU-steam` / NextGPU-Admin | **Partial** — `endSession.ps1` recreates rental + Admin + steam user (hooks wipe userdata / clear AppID); session ACL narrow still to tighten |
+| **1c** | Create `nextGPU-steam`; ACL grant that user + **hard-restrict `nextGPU`** on Steam/library; **block `nextGPU-steam` from other users’ folders** (ACL, password-agnostic); Service starts Steam as `nextGPU-steam`; stop default elevate of `steam.exe` | **Partial** — Sunshine `launchGame.ps1` starts `steam.exe` as **nextGPU-steam** (not Admin); Service CreateProcessAsUser-as-steam-user still preferred end-state; library ACL via Security 2.2 |
 | **1c+** | Deny interactive/RDP for NextGPU-Admin | **Retired** (clear/recovery only) |
 | **1d** | IFEO (HKLM) → Launcher → Service for Admin games; allowlist = game exe; recursion-safe elevate | **To build** |
 | **1e / P1** | Minimize `@ADMIN` games; Play-time RX binaries where possible; Steam feature lockdown (Non-Steam / browse) | Planned |

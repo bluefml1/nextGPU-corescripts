@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
@@ -466,18 +466,48 @@ foreach ($user in $pendingUsers) {
         }
     }
     elseif ($user -ieq 'nextGPU-steam') {
-        if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
+        # Prefer Install-NextGpuSteamUser so steam-user.cred (DPAPI) is refreshed.
+        $installSteam = Join-Path $repoRoot 'scripts\runtime\Install-NextGpuSteamUser.ps1'
+        if (-not (Test-Path -LiteralPath $installSteam)) {
+            $installSteam = Join-Path $PSScriptRoot 'Install-NextGpuSteamUser.ps1'
+        }
+        if (Test-Path -LiteralPath $installSteam) {
+            if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
+                $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $p = Start-Process -FilePath $ps -ArgumentList "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$installSteam`"" -Wait -PassThru -WindowStyle Hidden
+                $code = 0
+                if ($null -ne $p -and $null -ne $p.ExitCode) { $code = [int]$p.ExitCode }
+                if ($code -ne 0) {
+                    Write-RecoverLog "ERROR: Install-NextGpuSteamUser exit=$code"
+                    $allOk = $false
+                }
+                else {
+                    Write-RecoverLog "Recreated '$user' via Install-NextGpuSteamUser.ps1"
+                }
+            }
+            else {
+                Write-RecoverLog "'$user' already exists after clear path; ensuring group membership."
+            }
+        }
+        elseif (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
             $r = net user $user /add 2>&1
             if ($LASTEXITCODE -ne 0) {
                 Write-RecoverLog "ERROR: recreate '$user': $r"
                 $allOk = $false
             }
-            else { Write-RecoverLog "Recreated '$user'." }
+            else { Write-RecoverLog "Recreated '$user' (net user fallback — no steam-user.cred)." }
         }
         try { Remove-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue } catch { }
         try { Remove-LocalGroupMember -Group 'NextGPURestricted' -Member $user -ErrorAction SilentlyContinue } catch { }
         try { Add-LocalGroupMember -Group 'Users' -Member $user -ErrorAction SilentlyContinue } catch { }
         Write-RecoverLog "nextGPU-steam left in Users only (not NextGPURestricted)."
+        # Re-arm profile isolation after recreate (folders may still be missing until first logon).
+        $iso = Join-Path $PSScriptRoot 'Set-NextGpuProfileIsolation.ps1'
+        if (Test-Path -LiteralPath $iso) {
+            $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            Start-Process -FilePath $ps -ArgumentList "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$iso`"" -Wait -WindowStyle Hidden | Out-Null
+            Write-RecoverLog 'Profile isolation re-armed after steam-user recovery.'
+        }
     }
     else {
         if (-not (Ensure-RentalUser -User $user)) {

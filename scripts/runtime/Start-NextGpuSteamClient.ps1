@@ -3,10 +3,17 @@
 <#
 .SYNOPSIS
   Start steam.exe as nextGPU-steam (not NextGPU-Admin, not Session 0 service identity).
-  Run from the interactive rental session so the Steam window lands on that desktop.
+
+.DESCRIPTION
+  Locked SECURITY flow: Steam process identity = nextGPU-steam only.
+  Optional -Arguments for -applaunch <id> (Sunshine launchGame path).
+  Prefer running when nextGPU interactive session is active so the desktop can show Steam.
 #>
 param(
-    [string]$SteamExe = ''
+    [string]$SteamExe = '',
+    [string]$Arguments = '',
+    [switch]$PassThru,
+    [switch]$Wait
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,5 +35,24 @@ $lines = $plain -split "`n"
 $user = $lines[0].Trim()
 $pass = ConvertTo-SecureString $lines[1].Trim() -AsPlainText -Force
 $cred = New-Object System.Management.Automation.PSCredential($user, $pass)
-Start-Process -FilePath $SteamExe -Credential $cred -WorkingDirectory (Split-Path $SteamExe)
-Write-Host "Started $SteamExe as $user"
+
+$startParams = @{
+    FilePath         = $SteamExe
+    Credential       = $cred
+    WorkingDirectory = (Split-Path $SteamExe)
+    PassThru         = $true
+}
+if (-not [string]::IsNullOrWhiteSpace($Arguments)) {
+    $startParams['ArgumentList'] = $Arguments
+}
+
+$proc = Start-Process @startParams
+Write-Host "Started $SteamExe as $user$(if ($Arguments) { " args=$Arguments" } else { '' }) pid=$($proc.Id)"
+
+if ($Wait -and $proc) {
+    $proc.WaitForExit()
+    exit [int]$proc.ExitCode
+}
+if ($PassThru) {
+    return $proc
+}

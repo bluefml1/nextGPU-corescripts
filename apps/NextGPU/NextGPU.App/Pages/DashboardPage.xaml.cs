@@ -36,6 +36,8 @@ public partial class DashboardPage : Page
 
     private async Task RefreshAsync()
     {
+        BlockBanner.Visibility = RentalUserBlockStore.IsBlocked() ? Visibility.Visible : Visibility.Collapsed;
+
         if (App.Session.RepoRoot is null)
         {
             RepoBanner.Text = "Repo not found. Set NEXTGPU_REPO_ROOT or place NextGPU beside nextGPU-corescripts (RegisterMachine_Beta.bat).";

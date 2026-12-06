@@ -15,6 +15,7 @@ public partial class MainWindow : Window
         ["User Storage (U:)"] = "One-click S3 setup — auto-mount U: on nextGPU sign-in",
         ["Setup Games & Apps"] = "Host setup (sync, layout, push)",
         ["User Experience"] = "Wallpaper and desktop cleanup",
+        ["Block User"] = "Lock nextGPU shells/scripts and C: create — games still play",
         ["Bypass"] = "NextGPU-Admin, Steam ACL, allowlist elevate, Clean Session",
         ["Security"] = "Sunshine, Steam user, AppLocker, and pre-session verify",
         ["NextGPU Service"] = "Launcher service status and launch companions",
@@ -40,6 +41,7 @@ public partial class MainWindow : Window
             NavUserStorageBtn,
             NavSetupGamesAppsBtn,
             NavUserExperienceBtn,
+            NavBlockUserBtn,
             NavBypassBtn,
             NavSecurityBtn,
             NavNextGpuServiceBtn,
@@ -93,6 +95,9 @@ public partial class MainWindow : Window
 
     private void NavUserExperience_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new UserExperiencePage(), NavUserExperienceBtn, "User Experience");
+
+    private void NavBlockUser_Click(object sender, RoutedEventArgs e) =>
+        NavigateToPage(new BlockUserPage(), NavBlockUserBtn, "Block User");
 
     private void NavBypass_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new BypassPage(), NavBypassBtn, "Bypass");

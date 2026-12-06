@@ -52,6 +52,8 @@ $required = @(
     @('scripts\desktop\Release-DefaultUserHives.ps1', 'Hive release helper'),
     @('scripts\desktop\Clear-NextGpuUserDesktop.ps1', 'nextGPU desktop cleanup'),
     @('scripts\desktop\Register-NextGpuDesktopCleanupTask.ps1', 'nextGPU desktop logon task'),
+    @('scripts\desktop\Set-NextGpuRentalUserBlock.ps1', 'Rental user block (shells/C:)'),
+    @('scripts\desktop\Apply-RentalUserBlock-Logon.ps1', 'Rental user block logon policy'),
     @('scripts\provisioning\VddDisplaySelection.ps1', 'VDD log/display selection helpers'),
     @('scripts\provisioning\Get-DisplayDeviceId.ps1', 'Sunshine display ID'),
     @('scripts\provisioning\Get-SunshineDeviceIdFromLog.ps1', 'Sunshine log device_id parser'),
@@ -95,6 +97,8 @@ $required = @(
     @('config\session-folder-rules.json.template', 'Session folder rules template'),
     @('scripts\runtime\Setup-UserStorage.bat', 'User S3 setup wrapper'),
     @('scripts\runtime\Start-UserStorage-InSession.ps1', 'User S3 Sunshine session hook'),
+    @('scripts\runtime\Invoke-NextGpuSunshineSecurityHooks.ps1', 'Sunshine start/end security hooks'),
+    @('scripts\runtime\Start-NextGpuSteamClient.ps1', 'Start Steam as nextGPU-steam'),
     @('scripts\runtime\Invoke-UserStorageMountFromAdmin.ps1', 'User S3 admin mount trigger'),
     @('scripts\runtime\Troubleshoot-UserStorage.ps1', 'User S3 troubleshoot'),
     @('assets\nextgputobu.jpeg', 'Wallpaper asset')
