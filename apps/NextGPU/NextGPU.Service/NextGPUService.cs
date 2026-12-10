@@ -20,6 +20,7 @@ public sealed class NextGPUService : BackgroundService
     {
         LaunchInterop.EnsureInitialized();
         _log.LogInformation("NextGPUService starting...");
+        SteamClientServiceEnsurer.EnsureReady(_log);
 
         try
         {

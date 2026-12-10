@@ -19,93 +19,143 @@ internal static class PlayElevatedClient
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "nextGPU", "logs");
     private static readonly string LogPath = Path.Combine(LogDir, "play-elevated.log");
+    private static readonly string SteamUserLogPath = Path.Combine(LogDir, "play-as-steam-user.log");
 
-    public static int Run(string[] args)
+    public static int Run(string[] args, string pipeOp = "launch-elevated")
     {
+        bool asSteamUser = string.Equals(pipeOp, "launch-as-steam-user", StringComparison.OrdinalIgnoreCase);
+        string activeLog = asSteamUser ? SteamUserLogPath : LogPath;
+
         args = NormalizeIfeoArgs(args);
 
         if (!TryParse(args, out string exe, out string cwd, out string gameArgs, out int timeoutMs, out bool wait, out string? parseError))
         {
-            WriteLog("ERROR", parseError ?? "usage");
+            WriteLog(activeLog, "ERROR", parseError ?? "usage");
             return 1;
         }
 
         exe = exe.Trim().Trim('"');
         if (!File.Exists(exe))
         {
-            WriteLog("ERROR", $"Executable not found: {exe}");
+            WriteLog(activeLog, "ERROR", $"Executable not found: {exe}");
             return 2;
         }
 
         if (string.IsNullOrWhiteSpace(cwd))
             cwd = Path.GetDirectoryName(exe) ?? "";
 
-        WriteLog("INFO", $"Elevate request exe={exe} cwd={cwd} args={gameArgs} user={Environment.UserName}");
+        WriteLog(activeLog, "INFO",
+            $"{(asSteamUser ? "Steam-user" : "Elevate")} request exe={exe} cwd={cwd} args={gameArgs} user={Environment.UserName}");
 
         PipeResponse resp;
         try
         {
-            resp = SendLaunchElevated(exe, gameArgs, cwd, timeoutMs);
+            resp = SendLaunch(exe, gameArgs, cwd, timeoutMs, pipeOp);
         }
         catch (Exception ex)
         {
-            WriteLog("ERROR", $"Launch failed: {ex.Message}");
+            WriteLog(activeLog, "ERROR", $"Launch failed: {ex.Message}");
             return 1;
         }
 
-        WriteLog("INFO", $"Service response: {JsonSerializer.Serialize(resp)}");
+        WriteLog(activeLog, "INFO", $"Service response: {JsonSerializer.Serialize(resp)}");
         if (!resp.Ok)
         {
             string err = resp.Error ?? "(no error detail)";
-            WriteLog("ERROR", $"Service rejected elevate: {err}");
+            WriteLog(activeLog, "ERROR", $"Service rejected launch ({pipeOp}): {err}");
             if (err.Contains("not allowlisted", StringComparison.OrdinalIgnoreCase) ||
                 err.Contains("elevation denied", StringComparison.OrdinalIgnoreCase))
             {
-                WriteLog("ERROR",
+                WriteLog(activeLog, "ERROR",
                     "Hint: exe+args must match Sunshine resolved-appids (@ADMIN) or %ProgramData%\\nextGPU\\elevated-helpers.json. Re-export Sunshine / re-register Playnite logon as admin.");
             }
             return 1;
         }
 
         int gamePid = (int)resp.Pid;
-        WriteLog("INFO", $"Elevated PID: {gamePid}");
+        WriteLog(activeLog, "INFO", $"{(asSteamUser ? "Steam-user" : "Elevated")} PID: {gamePid}");
 
         if (wait && gamePid > 0)
         {
             try
             {
                 using var proc = Process.GetProcessById(gamePid);
-                WriteLog("INFO", "Waiting for process exit...");
+                WriteLog(activeLog, "INFO", "Waiting for process exit...");
                 proc.WaitForExit();
-                WriteLog("INFO", $"Process exited code={proc.ExitCode}");
+                // GetProcessById does not own the process handle — reading ExitCode throws
+                // InvalidOperationException and made IFEO Debugger exit=1 → Steam relaunch loop.
+                WriteLog(activeLog, "INFO", $"Process exited (pid={gamePid})");
             }
             catch (ArgumentException)
             {
-                WriteLog("WARN", $"PID {gamePid} already gone (settled elsewhere)");
+                WriteLog(activeLog, "WARN", $"PID {gamePid} already gone (settled elsewhere)");
+            }
+            catch (InvalidOperationException ex)
+            {
+                WriteLog(activeLog, "WARN", $"Wait finished for pid={gamePid}: {ex.Message}");
             }
         }
 
+        // Always 0 after successful elevate so Steam (IFEO Debugger parent) does not retry.
         return 0;
     }
 
     /// <summary>
     /// IFEO Debugger appends the real exe path (and args) after our fixed command line.
+    /// Examples after Program strips --play-elevated:
+    ///   Game.exe
+    ///   --wait Game.exe
+    ///   --wait Game.exe -gamearg
     /// </summary>
     private static string[] NormalizeIfeoArgs(string[] args)
     {
         if (args.Length == 0)
             return args;
-        if (args[0].StartsWith('-'))
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (IsFlag(args[i], "--exe", "-exe"))
+                return args;
+        }
+
+        int pathIdx = -1;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i];
+            if (a.StartsWith('-'))
+            {
+                // Skip known flags that take a following value.
+                if (IsFlag(a, "--cwd", "-workingdir", "--workingdir", "--args", "-args", "--timeout-ms", "-timeoutms")
+                    && i + 1 < args.Length)
+                {
+                    i++;
+                }
+                continue;
+            }
+
+            string candidate = a.Trim().Trim('"');
+            if (File.Exists(candidate))
+            {
+                pathIdx = i;
+                break;
+            }
+        }
+
+        if (pathIdx < 0)
             return args;
-        string candidate = args[0].Trim().Trim('"');
-        if (!File.Exists(candidate))
-            return args;
-        var rebuilt = new List<string> { "--exe", candidate };
-        if (args.Length > 1)
+
+        var rebuilt = new List<string>();
+        for (int i = 0; i < pathIdx; i++)
+            rebuilt.Add(args[i]);
+
+        rebuilt.Add("--exe");
+        rebuilt.Add(args[pathIdx].Trim().Trim('"'));
+        if (pathIdx + 1 < args.Length)
         {
             rebuilt.Add("--args");
-            rebuilt.Add(string.Join(' ', args.Skip(1)));
+            rebuilt.Add(string.Join(' ', args.Skip(pathIdx + 1)));
         }
+
         return rebuilt.ToArray();
     }
 
@@ -162,7 +212,7 @@ internal static class PlayElevatedClient
 
         if (string.IsNullOrWhiteSpace(exe))
         {
-            error = "Usage: NextGPU.Launcher --play-elevated --exe <path> [--cwd <dir>] [--args <string>] [--wait]";
+            error = "Usage: NextGPU.Launcher --play-elevated|--play-as-steam-user --exe <path> [--cwd <dir>] [--args <string>] [--wait]";
             return false;
         }
 
@@ -179,12 +229,12 @@ internal static class PlayElevatedClient
         return false;
     }
 
-    private static PipeResponse SendLaunchElevated(string exe, string gameArgs, string cwd, int timeoutMs)
+    private static PipeResponse SendLaunch(string exe, string gameArgs, string cwd, int timeoutMs, string pipeOp)
     {
         var request = new PipeRequest
         {
             Version = 1,
-            Op = "launch-elevated",
+            Op = string.IsNullOrWhiteSpace(pipeOp) ? "launch-elevated" : pipeOp,
             AppID = 0,
             Exe = exe,
             Args = gameArgs ?? "",
@@ -258,13 +308,13 @@ internal static class PlayElevatedClient
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    private static void WriteLog(string level, string message)
+    private static void WriteLog(string logPath, string level, string message)
     {
         string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}";
         try
         {
             Directory.CreateDirectory(LogDir);
-            File.AppendAllText(LogPath, line + Environment.NewLine, Encoding.UTF8);
+            File.AppendAllText(logPath, line + Environment.NewLine, Encoding.UTF8);
         }
         catch { }
     }

@@ -16,6 +16,14 @@ public sealed class SessionLauncher
     // the nextGPU streaming session is resolved (not "first Active", which may be Authority).
     public LaunchResult LaunchInSession(ResolvedApp app, uint preferredSessionId = 0)
     {
+        if (LaunchPathUtil.IsRenterPath(app.Exe) ||
+            LaunchPathUtil.IsRenterPath(app.WorkingDir) ||
+            LaunchPathUtil.ContainsRenterPathReference(app.Args))
+        {
+            _log.LogWarning("Blocked LaunchInSession for renter path: exe={Exe} cwd={Cwd}", app.Exe, app.WorkingDir);
+            return new LaunchResult { Ok = false, Error = "renter user path is not allowed" };
+        }
+
         uint sessionId = preferredSessionId;
         uint sessionState = 0;
 

@@ -203,9 +203,6 @@ switch ($Phase) {
             $failed = $true
         }
 
-        # Profile isolation (skips missing folders; arms AtLogOn when script supports it)
-        $null = Invoke-RuntimeScript -RelativeName 'Set-NextGpuProfileIsolation.ps1'
-
         # Pre-session verify gate — fail ⇒ do not admit (unless SoftFail)
         $verify = Join-Path $runtime 'Invoke-PreSessionVerify.ps1'
         if (Test-Path -LiteralPath $verify) {
@@ -232,7 +229,6 @@ switch ($Phase) {
         Clear-SessionAppId
         Clear-SteamUserdataBestEffort
         $ok = Reset-NextGpuSteamUser -UserName $SteamUser
-        $null = Invoke-RuntimeScript -RelativeName 'Set-NextGpuProfileIsolation.ps1'
         if (-not $ok) {
             Write-HookLog 'EndSession steam-user reset incomplete (pending recovery may finish)'
             if ($SoftFail) { exit 0 }

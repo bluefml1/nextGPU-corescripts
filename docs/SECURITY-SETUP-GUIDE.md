@@ -82,14 +82,17 @@ Use Start/Stop/Restart only for ops. Open the dedicated Service page for smoke t
 | **1.8** | Apply rental UAC policy | Renter cannot drive Admin UAC. |
 | **1.9** | Rotate per-host Admin secret | Optional rotate of NextGPU-Admin password. |
 | **1.10** | Check secret locations | Must fail if secrets sit under user-writable folders. |
+| **1.11** | Deny interactive/RDP for NextGPU-Admin | `-Apply`: console+RDP deny for elevate account only. Requires **NextGPU-Authority** (or another admin). Arm Backup first on RDP-only hosts. |
+| **1.11b** | Clear interactive/RDP deny | Recovery / unlock if locked out. |
+| **1.11c** | Show interactive/RDP rights status | Inspect deny/allow lines. |
 
-**Done when:** Service running, Sunshine+UAC chips Pass (or near), secret check OK.
+**Done when:** Service running, Sunshine+UAC chips Pass (or near), secret check OK; NextGPU-Admin cannot interactive/RDP (Authority can).
 <!-- /SECTION:host -->
 
 <!-- SECTION:steam -->
 ## 2. Steam & session
 
-Goal: Steam runs as **nextGPU-steam**; renter has no useful library rights. **Do not deny RDP/interactive logon** for NextGPU-Admin (retired — use recovery clear only if an old policy locked the host).
+Goal: Steam runs as **nextGPU-steam**; renter has no useful library rights. NextGPU-Admin interactive/RDP deny is Host **1.11** (Apply after Authority exists; Clear = recovery).
 
 | Step | Action | Notes |
 | ---- | ------ | ----- |
@@ -99,8 +102,12 @@ Goal: Steam runs as **nextGPU-steam**; renter has no useful library rights. **Do
 | **2.4** | Start Steam as nextGPU-steam | Smoke: Steam UI without Admin. |
 | **2.5** | Show session AppID | Reads `%ProgramData%\nextGPU\session-appid.txt`. |
 | **2.6** | Clear session AppID | Unbind gate between rentals. |
+| **2.7** | Ensure Steam game prereqs | Pipe `ensure-game-prereqs` for AppID/install dir — Admin InstallScript `Run Process` + protected `Copy Files`, set `HasRunKey` / `HasRunString*`. Skip Firewall. Then Steam Play as `nextGPU-steam`. |
+| **2.8** | Register IFEO from allowlist | HKLM Debugger for **non-Steam** `@ADMIN` game EXEs only. Steam skipped (early Ensure). Clears stale Steam IFEO keys. |
+| **2.8b** | Show IFEO + allowlist status | Non-Steam `@ADMIN` candidates vs registered Debugger keys. |
+| **2.8c** | Clear all NextGPU IFEO | Remove NextGPU.Launcher Debugger entries (anti-cheat exception / recovery). |
 
-**Done when:** Steam updates/plays as steam user; renter cannot write library.
+**Done when:** Steam updates/plays as steam user; Sunshine/Playnite Ensure Admin prereqs before `-applaunch`; renter cannot write library; non-Steam `@ADMIN` IFEO only when needed (per-title AC test).
 <!-- /SECTION:steam -->
 
 <!-- SECTION:appcontrol -->
@@ -151,7 +158,7 @@ Open the verify log if 4.1 fails. Fix Host/Steam/App control, then re-run 4.1 un
 | ------- | ---- | --------------- | ----- |
 | **nextGPU** | Renter | Yes | Restricted group; AppLocker/CLM target |
 | **nextGPU-steam** | Steam UI / update | Prefer no desktop | Library Modify; not in NextGPURestricted |
-| **NextGPU-Admin** | Service elevate | **Yes** (deny RDP retired) | Prefer Service elevate; AppLocker may still Deny shells |
+| **NextGPU-Admin** | Service elevate | **No** after 1.11 Apply | Deny interactive+RDP; AppLocker may still Deny shells |
 | **Administrators** (e.g. Authority) | Ops setup | Yes | AppLocker Allow=* |
 
 ## Related docs

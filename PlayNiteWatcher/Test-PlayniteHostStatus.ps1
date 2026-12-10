@@ -547,7 +547,7 @@ else {
     [void]$checks.Add((New-StatusCheck -Id 'O1' -Name 'Everything available' -Status 'Warn' -Detail 'es.exe not reachable' -FixAction 'ImportDesktopApps' -FixLabel 'Import Desktop Apps' -Required $false))
 }
 
-# T1 — Playnite logon scheduled task (NextGPU.Launcher --play-elevated → Playnite as NextGPU-Admin)
+# T1 — Playnite logon scheduled task (NextGPU.Launcher --play-as-steam-user → Playnite as nextGPU-steam)
 $playniteLogonTaskName = 'nextGPU-PlayniteLogon'
 if (-not [string]::IsNullOrWhiteSpace($installDir)) {
     $expectedExe = Join-Path $installDir 'Playnite.DesktopApp.exe'
@@ -564,7 +564,16 @@ if (-not [string]::IsNullOrWhiteSpace($installDir)) {
         $actionArgs = @($actions | ForEach-Object { $_.Arguments }) -join ' '
         $state = if ($task.State) { $task.State.ToString() } else { 'Ready' }
 
-        # Current design: Limited current user → NextGPU.Launcher --play-elevated → service launches Playnite as NextGPU-Admin.
+        # Current design: Limited current user → NextGPU.Launcher --play-as-steam-user → Playnite as nextGPU-steam.
+        $isSteamUserViaLauncher = (
+            ($actionPaths -like '*NextGPU.Launcher.exe*') -and
+            ($actionArgs -match '(?i)--play-as-steam-user') -and
+            (
+                ($actionArgs -like '*Playnite.DesktopApp.exe*') -or
+                ($actionArgs -like "*$expectedExe*")
+            )
+        )
+        # Legacy Admin elevate path.
         $isElevateViaLauncher = (
             ($actionPaths -like '*NextGPU.Launcher.exe*') -and
             ($actionArgs -match '(?i)--play-elevated') -and
@@ -576,14 +585,17 @@ if (-not [string]::IsNullOrWhiteSpace($installDir)) {
         # Legacy: task executed Playnite.DesktopApp.exe directly.
         $isDirectPlaynite = ($actionPaths -like '*Playnite.DesktopApp.exe*')
 
-        if ($isElevateViaLauncher) {
-            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Pass' -Detail "$playniteLogonTaskName ($state) -> NextGPU.Launcher --play-elevated -> $expectedExe (as NextGPU-Admin)"))
+        if ($isSteamUserViaLauncher) {
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Pass' -Detail "$playniteLogonTaskName ($state) -> NextGPU.Launcher --play-as-steam-user -> $expectedExe (as nextGPU-steam)"))
+        }
+        elseif ($isElevateViaLauncher) {
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Warn' -Detail "$playniteLogonTaskName ($state) still uses --play-elevated (NextGPU-Admin). Re-register for nextGPU-steam." -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task' -Required $false))
         }
         elseif ($isDirectPlaynite) {
-            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Warn' -Detail "$playniteLogonTaskName ($state) targets Playnite directly (legacy). Prefer NextGPU.Launcher --play-elevated for NextGPU-Admin." -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task' -Required $false))
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Warn' -Detail "$playniteLogonTaskName ($state) targets Playnite directly (legacy). Prefer NextGPU.Launcher --play-as-steam-user." -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task' -Required $false))
         }
         else {
-            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Fail' -Detail "Task should run NextGPU.Launcher.exe --play-elevated targeting Playnite (got: $actionPaths $actionArgs)" -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task'))
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Fail' -Detail "Task should run NextGPU.Launcher.exe --play-as-steam-user targeting Playnite (got: $actionPaths $actionArgs)" -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task'))
         }
     }
 }

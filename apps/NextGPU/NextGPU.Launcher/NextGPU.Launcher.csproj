@@ -11,6 +11,7 @@
     <Product>NextGPU Launcher</Product>
     <Description>In-session desktop broker: starts games as the already-elevated NextGPU-Admin process via CreateProcessW / ShellExecuteEx.</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <UseWindowsForms>true</UseWindowsForms>
     <NoWarn>$(NoWarn);SYSLIB1050;SYSLIB1051;SYSLIB1062</NoWarn>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>

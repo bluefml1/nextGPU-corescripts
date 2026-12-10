@@ -184,8 +184,8 @@ if (-not $isSystem) {
     Write-RollLog 'WARN: Not SYSTEM (manual run). Prefer Task Scheduler RunNow for boot parity.'
 }
 
-# ----- Tab 1 Host: RDP + deny logon (1.x recovery / retired deny) -----
-Write-RollLog '--- Tab1 Host: RDP + deny-interactive ---'
+# ----- Tab 1 Host: RDP + deny logon clear (break-glass; undoes 1.11 Apply) -----
+Write-RollLog '--- Tab1 Host: RDP + deny-interactive clear ---'
 try {
     Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' `
         -Name 'fDenyTSConnections' -Value 0 -Type DWord -Force

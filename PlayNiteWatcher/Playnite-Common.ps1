@@ -804,6 +804,58 @@ function Reset-PlayniteToVolumeRentalAcl {
     return $ok
 }
 
+function Grant-PlayniteSteamUserAcl {
+    <#
+        Grant nextGPU-steam Modify on the Playnite tree so Desktop/Fullscreen UI can
+        write library/config without running as NextGPU-Admin. Keeps Users RX inherit
+        (renter nextGPU stays non-writer). Requires elevated session.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [string]$SteamUser = 'nextGPU-steam',
+        [scriptblock]$LogAction
+    )
+
+    $normalized = Expand-PlayniteInstallDirectory -Path $InstallDir
+    if ([string]::IsNullOrWhiteSpace($normalized) -or -not (Test-Path -LiteralPath $normalized)) {
+        Write-PlayniteRentalAccessLog "Playnite install folder not found: $InstallDir" 'ERROR' $LogAction
+        return $false
+    }
+
+    if (-not (Test-IsAdministrator)) {
+        Write-PlayniteRentalAccessLog 'Grant-PlayniteSteamUserAcl requires Administrator.' 'WARN' $LogAction
+        return $false
+    }
+
+    $acct = Get-LocalUser -Name $SteamUser -ErrorAction SilentlyContinue
+    if (-not $acct) {
+        Write-PlayniteRentalAccessLog ("Local user '{0}' not found - create via Install-NextGpuSteamUser first." -f $SteamUser) 'ERROR' $LogAction
+        return $false
+    }
+
+    Write-PlayniteRentalAccessLog ("Granting {0}:(OI)(CI)(M) on {1}" -f $SteamUser, $normalized) 'INFO' $LogAction
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        # Remove prior ACE then grant Modify (idempotent).
+        & icacls.exe $normalized /remove $SteamUser /T /C /Q 2>&1 | Out-Null
+        $grantSpec = '{0}:(OI)(CI)(M)' -f $SteamUser
+        & icacls.exe $normalized /grant $grantSpec /T /C /Q 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-PlayniteRentalAccessLog "icacls grant for $SteamUser reported errors on $normalized." 'WARN' $LogAction
+            return $false
+        }
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+
+    Write-PlayniteRentalAccessLog "Playnite ACL: $SteamUser Modify granted (Users RX unchanged)." 'INFO' $LogAction
+    return $true
+}
+
 function Grant-PlayniteRentalAccess {
     <#
         Deprecated: nextGPU no longer receives Users Modify on Playnite.

@@ -51,3 +51,7 @@ PlayNiteWatcher/SteamExtensions/.cache/
 docs/node_modules/
 docs/package-lock.json
 /docs/package.json
+
+# Local one-off dev/deploy scripts
+scripts/runtime/_*.ps1
+

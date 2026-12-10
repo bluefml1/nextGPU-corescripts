@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Security.AccessControl;
@@ -28,7 +29,13 @@ public sealed class LaunchPipeServer : IDisposable
     private readonly SessionLauncher _sessionLauncher;
     private readonly ElevatedLauncher _elevatedLauncher;
     private readonly LaunchCompanionService _companionService;
-    private readonly Dictionary<int, (DateTime Time, uint Pid)> _dedupWindow = new();
+    private readonly GamePrereqService _gamePrereqService;
+    /// <summary>
+    /// Elevate-only dedup. Keyed separately from steam-user launches so
+    /// steam.exe PID for AppID N is never returned to IFEO game elevate.
+    /// </summary>
+    private readonly Dictionary<string, (DateTime Time, uint Pid, string ExeLeaf)> _dedupWindow =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly object _dedupLock = new();
     private readonly Timer _dedupCleanup;
     private readonly CancellationTokenSource _cts = new();
@@ -40,7 +47,8 @@ public sealed class LaunchPipeServer : IDisposable
         ElevatedHelpersService elevatedHelpers,
         SessionLauncher sessionLauncher,
         ElevatedLauncher elevatedLauncher,
-        LaunchCompanionService companionService)
+        LaunchCompanionService companionService,
+        GamePrereqService gamePrereqService)
     {
         _log = log;
         _allowlistService = allowlistService;
@@ -48,6 +56,7 @@ public sealed class LaunchPipeServer : IDisposable
         _sessionLauncher = sessionLauncher;
         _elevatedLauncher = elevatedLauncher;
         _companionService = companionService;
+        _gamePrereqService = gamePrereqService;
         _dedupCleanup = new Timer(_ => CleanupDedup(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -227,7 +236,12 @@ public sealed class LaunchPipeServer : IDisposable
             return new PipeResponse { Version = 1, Ok = true };
         }
 
-        if (request.Op == "launch" || request.Op == "launch-elevated")
+        if (string.Equals(request.Op, "ensure-game-prereqs", StringComparison.OrdinalIgnoreCase))
+            return HandleEnsureGamePrereqs(request, caller);
+
+        if (request.Op == "launch" ||
+            request.Op == "launch-elevated" ||
+            request.Op == "launch-as-steam-user")
         {
             return HandleLaunch(request, caller);
         }
@@ -235,9 +249,93 @@ public sealed class LaunchPipeServer : IDisposable
         return new PipeResponse { Version = 1, Ok = false, Error = $"unknown op: {request.Op}" };
     }
 
+    private PipeResponse HandleEnsureGamePrereqs(PipeRequest request, CallerAuth caller)
+    {
+        int appId = request.AppID is int id ? id : 0;
+        string? installDir = request.InstallDir;
+        if (string.IsNullOrWhiteSpace(installDir))
+            installDir = request.WorkingDir;
+
+        if (!caller.IsPrivileged)
+        {
+            if (appId == 0 && string.IsNullOrWhiteSpace(installDir))
+            {
+                return new PipeResponse
+                {
+                    Version = 1,
+                    Ok = false,
+                    Error = "ensure-game-prereqs requires appId and/or installDir"
+                };
+            }
+
+            if (appId != 0 && !SessionAppIdGate.Allows(appId, out string? gateError))
+            {
+                // Allow ensure when session gate unset/mismatched only if installDir is known — still require allowlist path.
+                _log.LogDebug("ensure-game-prereqs session gate note appId={AppId}: {Error}", appId, gateError);
+            }
+        }
+
+        if (LaunchPathUtil.IsRenterPath(installDir) || LaunchPathUtil.IsRenterPath(request.WorkingDir))
+        {
+            _log.LogWarning(
+                "Denied ensure-game-prereqs from {Caller}: renter path rejected (installDir={Dir})",
+                caller.Name, installDir ?? request.WorkingDir ?? "(null)");
+            return new PipeResponse
+            {
+                Version = 1,
+                Ok = false,
+                Error = "renter user path is not allowed"
+            };
+        }
+
+        _log.LogInformation(
+            "ensure-game-prereqs from {Caller} appId={AppId} installDir={Dir}",
+            caller.Name, appId, installDir ?? "(resolve)");
+        return _gamePrereqService.Ensure(appId, installDir);
+    }
+
+    private static bool IsSteamExePath(string? exe)
+    {
+        if (string.IsNullOrWhiteSpace(exe))
+            return false;
+        return exe.TrimEnd().EndsWith("steam.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsPrepareSteamPlayLauncher(string? exe, string? args)
+    {
+        if (string.IsNullOrWhiteSpace(exe))
+            return false;
+        if (!exe.TrimEnd().EndsWith("NextGPU.Launcher.exe", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return (args ?? "").Contains("--prepare-steam-play", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsPlayniteUiExePath(string? exe)
+    {
+        if (string.IsNullOrWhiteSpace(exe))
+            return false;
+        string leaf = Path.GetFileName(exe.Trim().Trim('"'));
+        return leaf.Equals("Playnite.DesktopApp.exe", StringComparison.OrdinalIgnoreCase)
+            || leaf.Equals("Playnite.FullscreenApp.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
     private PipeResponse HandleLaunch(PipeRequest request, CallerAuth caller)
     {
         ResolvedApp? app;
+        bool steamUserOp = string.Equals(request.Op, "launch-as-steam-user", StringComparison.OrdinalIgnoreCase);
+
+        // Playnite sends the Steam AppID (e.g. 11020). Translate to the Sunshine AppID the
+        // allowlist is keyed by (e.g. 46761822) when the raw ID isn't known.
+        if (steamUserOp && request.AppID is int steamId && steamId != 0 && _allowlistService.Map(steamId) == null)
+        {
+            int? sunshineId = _allowlistService.FindSunshineAppIdBySteamAppId(steamId);
+            if (sunshineId is int mappedId)
+            {
+                _log.LogInformation("launch-as-steam-user: Steam AppID {SteamId} -> Sunshine AppID {SunshineId}", steamId, mappedId);
+                request.AppID = mappedId;
+            }
+        }
+
         int appId = request.AppID is int id && id != 0 ? id : 0;
 
         if (caller.IsPrivileged)
@@ -265,6 +363,53 @@ public sealed class LaunchPipeServer : IDisposable
                 _log.LogWarning("Session AppID gate denied appID={AppId} exe={Exe}: {Error}", appId, app.Exe, gateError);
                 return new PipeResponse { Version = 1, Ok = false, Error = gateError ?? "session AppID denied" };
             }
+        }
+
+        if (LaunchPathUtil.IsRenterPath(app.Exe) ||
+            LaunchPathUtil.IsRenterPath(app.WorkingDir) ||
+            LaunchPathUtil.ContainsRenterPathReference(app.Args))
+        {
+            _log.LogWarning(
+                "Denied {Op} for {Caller}: renter path rejected (exe={Exe} cwd={Cwd})",
+                request.Op, caller.Name, app.Exe, app.WorkingDir);
+            return new PipeResponse
+            {
+                Version = 1,
+                Ok = false,
+                Error = "renter user path is not allowed"
+            };
+        }
+
+        if (steamUserOp)
+        {
+            bool allowLauncherPrepare = IsPrepareSteamPlayLauncher(app.Exe, app.Args);
+            bool allowPlayniteUi = IsPlayniteUiExePath(app.Exe);
+            if (!IsSteamExePath(app.Exe) && !allowLauncherPrepare && !allowPlayniteUi)
+            {
+                _log.LogWarning(
+                    "Denied launch-as-steam-user for {Caller}: exe is not steam.exe / prepare launcher / Playnite UI ({Exe})",
+                    caller.Name, app.Exe);
+                return new PipeResponse
+                {
+                    Version = 1,
+                    Ok = false,
+                    Error = "launch-as-steam-user only allows steam.exe, Playnite UI, or NextGPU.Launcher --prepare-steam-play"
+                };
+            }
+
+            if (IsSteamExePath(app.Exe))
+            {
+                SteamClientServiceEnsurer.EnsureReady(_log, quickCheck: true);
+                TryShowSessionLaunchNotification("Game Launcher", "Game is launching, please wait...");
+            }
+
+            // Do NOT store steam PID in elevate dedup — IFEO play-elevated shares AppID
+            // and would otherwise wait on steam.exe instead of spawning the game.
+            LaunchResult steamResult = _elevatedLauncher.LaunchAsSteamUser(app);
+            if (steamResult.Ok)
+                return new PipeResponse { Version = 1, Ok = true, Pid = steamResult.Pid };
+
+            return new PipeResponse { Version = 1, Ok = false, Error = steamResult.Error };
         }
 
         LaunchResult result;
@@ -299,13 +444,7 @@ public sealed class LaunchPipeServer : IDisposable
 
         if (result.Ok)
         {
-            if (appId != 0)
-            {
-                lock (_dedupLock)
-                {
-                    _dedupWindow[appId] = (DateTime.UtcNow, result.Pid);
-                }
-            }
+            RememberElevateDedup(appId, app.Exe, result.Pid);
             return new PipeResponse { Version = 1, Ok = true, Pid = result.Pid };
         }
 
@@ -325,9 +464,11 @@ public sealed class LaunchPipeServer : IDisposable
                 Exe = exe,
                 Args = request.Args ?? "",
                 WorkingDir = workingDir,
-                RunAsAdmin = request.Op == "launch-elevated"
+                RunAsAdmin = string.Equals(request.Op, "launch-elevated", StringComparison.OrdinalIgnoreCase)
             };
-            _log.LogInformation("Privileged launch override exe={Exe} workingDir={Dir}", app.Exe, app.WorkingDir);
+            _log.LogInformation(
+                "Privileged launch override op={Op} exe={Exe} workingDir={Dir}",
+                request.Op, app.Exe, app.WorkingDir);
             return LaunchResolveResult.Success(app, appId);
         }
 
@@ -335,11 +476,16 @@ public sealed class LaunchPipeServer : IDisposable
             return LaunchResolveResult.Fail("appID required");
 
         appId = request.AppID.Value;
-        var dedup = TryDedup(appId);
+        string? expectedExe = null;
+        var mappedEarly = _allowlistService.Map(appId);
+        if (mappedEarly != null)
+            expectedExe = mappedEarly.Exe;
+
+        var dedup = TryDedupElevate(appId, expectedExe);
         if (dedup != null)
             return LaunchResolveResult.Early(dedup);
 
-        var mapped = _allowlistService.Map(appId);
+        var mapped = mappedEarly;
         if (mapped == null)
         {
             _log.LogWarning("AppID {AppId} not found in allowlist", appId);
@@ -368,16 +514,16 @@ public sealed class LaunchPipeServer : IDisposable
         if (request.AppID is int reqId && reqId != 0)
         {
             appId = reqId;
-            var dedup = TryDedup(appId);
-            if (dedup != null)
-                return LaunchResolveResult.Early(dedup);
-
             var mapped = _allowlistService.Map(appId);
             if (mapped == null)
             {
                 _log.LogWarning("AppID {AppId} not found in allowlist (restricted caller)", appId);
                 return LaunchResolveResult.Fail($"appID {appId} not found");
             }
+
+            var dedup = TryDedupElevate(appId, mapped.Exe);
+            if (dedup != null)
+                return LaunchResolveResult.Early(dedup);
 
             if (!string.IsNullOrEmpty(request.Args) || !string.IsNullOrEmpty(request.WorkingDir))
             {
@@ -395,8 +541,11 @@ public sealed class LaunchPipeServer : IDisposable
         string exe = request.Exe.Trim();
         string args = request.Args ?? "";
 
-        var matched = _allowlistService.TryMapByLaunch(exe, args)
-                      ?? _elevatedHelpers.TryMap(exe, args);
+        ResolvedApp? matched = _allowlistService.TryMapByLaunch(exe, args, out int mappedAppId);
+        if (matched == null)
+            matched = _elevatedHelpers.TryMap(exe, args);
+        else if (mappedAppId != 0)
+            appId = mappedAppId;
 
         if (matched == null)
         {
@@ -407,25 +556,101 @@ public sealed class LaunchPipeServer : IDisposable
                 "exe not allowlisted: use a Sunshine AppID or an exact allowlisted/helper exe+args");
         }
 
+        // IFEO play-elevated sends appID=0; after allowlist maps AppID, dedup Steam retries.
+        var exeDedup = TryDedupElevate(appId, matched.Exe);
+        if (exeDedup != null)
+            return LaunchResolveResult.Early(exeDedup);
+
         _log.LogInformation(
-            "Restricted launch matched allowlist/helper exe={Exe} runAsAdmin={Admin}",
-            matched.Exe, matched.RunAsAdmin);
+            "Restricted launch matched allowlist/helper exe={Exe} runAsAdmin={Admin} appId={AppId}",
+            matched.Exe, matched.RunAsAdmin, appId);
         return LaunchResolveResult.Success(matched, appId);
     }
 
-    private PipeResponse? TryDedup(int appId)
+    private static string ElevateDedupKey(int appId, string? exe)
     {
+        // Prefer exe identity so steam -applaunch AppID never aliases the game binary.
+        string norm = LaunchPathUtil.NormalizePath(exe ?? "");
+        if (!string.IsNullOrEmpty(norm))
+            return "elevate:exe:" + norm;
+        if (appId != 0)
+            return "elevate:app:" + appId;
+        return "";
+    }
+
+    private void RememberElevateDedup(int appId, string? exe, uint pid)
+    {
+        string key = ElevateDedupKey(appId, exe);
+        if (string.IsNullOrEmpty(key) || pid == 0)
+            return;
+
+        string leaf = Path.GetFileName(LaunchPathUtil.NormalizePath(exe ?? "")) ?? "";
         lock (_dedupLock)
         {
-            if (_dedupWindow.TryGetValue(appId, out var existing) &&
-                (DateTime.UtcNow - existing.Time).TotalSeconds < 5)
+            _dedupWindow[key] = (DateTime.UtcNow, pid, leaf);
+        }
+    }
+
+    private PipeResponse? TryDedupElevate(int appId, string? expectedExe)
+    {
+        string key = ElevateDedupKey(appId, expectedExe);
+        if (string.IsNullOrEmpty(key))
+            return null;
+
+        string expectedLeaf = Path.GetFileName(LaunchPathUtil.NormalizePath(expectedExe ?? "")) ?? "";
+
+        lock (_dedupLock)
+        {
+            if (!_dedupWindow.TryGetValue(key, out var existing))
+                return null;
+
+            bool alive = IsMatchingElevateProcessAlive(existing.Pid, expectedLeaf, existing.ExeLeaf);
+            double ageSec = (DateTime.UtcNow - existing.Time).TotalSeconds;
+
+            // Prefer live matching game PID (Steam IFEO retry spam).
+            if (alive || (ageSec < 5 && string.Equals(existing.ExeLeaf, expectedLeaf, StringComparison.OrdinalIgnoreCase)))
             {
-                _log.LogInformation("Dedup hit for appID {AppId}, returning existing PID {Pid}", appId, existing.Pid);
+                if (alive)
+                    _dedupWindow[key] = (DateTime.UtcNow, existing.Pid, existing.ExeLeaf);
+
+                _log.LogInformation(
+                    "Elevate dedup hit key={Key} PID {Pid} (alive={Alive} ageSec={Age:0.0} leaf={Leaf})",
+                    key, existing.Pid, alive, ageSec, existing.ExeLeaf);
                 return new PipeResponse { Version = 1, Ok = true, Pid = existing.Pid };
             }
         }
 
         return null;
+    }
+
+    private static bool IsMatchingElevateProcessAlive(uint pid, string expectedLeaf, string storedLeaf)
+    {
+        if (pid == 0)
+            return false;
+        try
+        {
+            using var p = Process.GetProcessById((int)pid);
+            if (p.HasExited)
+                return false;
+
+            // Reject steam.exe (or any other image) left over from a wrong prior dedup key.
+            string want = !string.IsNullOrEmpty(expectedLeaf) ? expectedLeaf : storedLeaf;
+            if (string.IsNullOrEmpty(want))
+                return true;
+
+            string procName = p.ProcessName + ".exe";
+            if (!string.Equals(procName, want, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(p.ProcessName, Path.GetFileNameWithoutExtension(want), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static uint ReadUInt32(NamedPipeServerStream pipe)
@@ -451,7 +676,16 @@ public sealed class LaunchPipeServer : IDisposable
         lock (_dedupLock)
         {
             var cutoff = DateTime.UtcNow.AddSeconds(-10);
-            var toRemove = _dedupWindow.Where(kv => kv.Value.Time < cutoff).Select(kv => kv.Key).ToList();
+            var toRemove = new List<string>();
+            foreach (var kv in _dedupWindow)
+            {
+                if (kv.Value.Time >= cutoff)
+                    continue;
+                // Keep entries whose matching game process is still running.
+                if (IsMatchingElevateProcessAlive(kv.Value.Pid, kv.Value.ExeLeaf, kv.Value.ExeLeaf))
+                    continue;
+                toRemove.Add(kv.Key);
+            }
             foreach (var key in toRemove)
                 _dedupWindow.Remove(key);
         }
@@ -464,6 +698,34 @@ public sealed class LaunchPipeServer : IDisposable
         _cts.Cancel();
         _dedupCleanup.Dispose();
         _cts.Dispose();
+    }
+
+    private void TryShowSessionLaunchNotification(string title, string message)
+    {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string launcherExe = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    "NextGPU", "Launcher", "NextGPU.Launcher.exe");
+                if (!File.Exists(launcherExe))
+                    return;
+
+                string safeTitle = title.Replace("\"", "'");
+                string safeMsg = message.Replace("\"", "'");
+                _sessionLauncher.LaunchInSession(new ResolvedApp
+                {
+                    Exe = launcherExe,
+                    Args = $"--notify \"{safeTitle}\" \"{safeMsg}\"",
+                    WorkingDir = Path.GetDirectoryName(launcherExe) ?? ""
+                });
+            }
+            catch
+            {
+                // Best-effort UI notification only.
+            }
+        });
     }
 
     private readonly record struct CallerAuth(bool IsPrivileged, string Name);
@@ -505,6 +767,7 @@ public sealed class PipeRequest
     public string? Exe { get; set; }
     public string? Args { get; set; }
     public string? WorkingDir { get; set; }
+    public string? InstallDir { get; set; }
 }
 
 public sealed class PipeResponse

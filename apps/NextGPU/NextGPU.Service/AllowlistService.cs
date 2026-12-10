@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
@@ -34,12 +35,31 @@ public sealed class AllowlistService
     private readonly string _resolvedTxtPath;
     private readonly string _resolvedJsonPath;
     private readonly Dictionary<int, ResolvedApp> _appMap = new();
+    /// <summary>
+    /// IFEO game EXEs resolved from @ADMIN install dirs (Steam steam.exe -applaunch | installDir).
+    /// Key = normalized full path of the game binary.
+    /// </summary>
+    private readonly Dictionary<string, (int AppId, ResolvedApp App)> _adminGameByExe =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
     private readonly Timer _fallbackTimer;
     private FileSystemWatcher? _watcher;
     private bool _initialized;
 
     private static readonly Regex AdminMarkerRegex = new(@"\s@ADMIN\b", RegexOptions.Compiled);
+
+    private static readonly HashSet<string> LauncherExeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "steam.exe", "steamwebhelper.exe",
+        "EpicGamesLauncher.exe", "EOSOverlayRenderer-Win64-Shipping.exe"
+    };
+
+    private static readonly string[] InstallDirExeSkipPatterns =
+    {
+        "UnityCrashHandler", "CrashReport", "crashpad", "uninstall",
+        "vcredist", "vc_redist", "dxsetup", "DirectX", "redistributable",
+        "install", "setup"
+    };
 
     public AllowlistService(ILogger<AllowlistService> log)
     {
@@ -112,11 +132,73 @@ public sealed class AllowlistService
     }
 
     /// <summary>
-    /// Match a client-supplied exe + args to an allowlisted entry (exact path + args).
-    /// Used for non-privileged PlayElevated callers that send Exe instead of AppID.
+    /// Playnite / SteamDB use the Steam AppID (e.g. 11020); Sunshine stores a different AppID
+    /// (e.g. 46761822) for the same game. Find the allowlisted Sunshine AppID whose launch line
+    /// is <c>steam.exe -applaunch &lt;steamAppId&gt;</c>.
     /// </summary>
-    public ResolvedApp? TryMapByLaunch(string exe, string? args)
+    public int? FindSunshineAppIdBySteamAppId(int steamAppId)
     {
+        EnsureInitialized();
+        lock (_lock)
+        {
+            foreach (var kv in _appMap)
+            {
+                ResolvedApp app = kv.Value;
+                if (!Path.GetFileName(app.Exe ?? "").Equals("steam.exe", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                Match m = Regex.Match(app.Args ?? "", @"-applaunch\s+(\d+)\b", RegexOptions.IgnoreCase);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int parsed) && parsed == steamAppId)
+                    return kv.Key;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// True when <paramref name="installDir"/> matches any allowlisted WorkingDir (install path).
+    /// </summary>
+    public bool IsKnownInstallDirectory(string installDir)
+    {
+        EnsureInitialized();
+        if (string.IsNullOrWhiteSpace(installDir))
+            return false;
+
+        string full;
+        try { full = Path.GetFullPath(installDir).TrimEnd('\\'); }
+        catch { return false; }
+
+        lock (_lock)
+        {
+            foreach (ResolvedApp app in _appMap.Values)
+            {
+                if (string.IsNullOrWhiteSpace(app.WorkingDir))
+                    continue;
+                string wd;
+                try { wd = Path.GetFullPath(app.WorkingDir).TrimEnd('\\'); }
+                catch { continue; }
+
+                if (full.Equals(wd, StringComparison.OrdinalIgnoreCase) ||
+                    full.StartsWith(wd + "\\", StringComparison.OrdinalIgnoreCase) ||
+                    wd.StartsWith(full + "\\", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Match a client-supplied exe + args to an allowlisted entry (exact path + args),
+    /// or to an @ADMIN install-dir game EXE (IFEO → play-elevated sends the game binary).
+    /// </summary>
+    public ResolvedApp? TryMapByLaunch(string exe, string? args) =>
+        TryMapByLaunch(exe, args, out _);
+
+    /// <inheritdoc cref="TryMapByLaunch(string, string?)"/>
+    public ResolvedApp? TryMapByLaunch(string exe, string? args, out int matchedAppId)
+    {
+        matchedAppId = 0;
         EnsureInitialized();
         string normExe = LaunchPathUtil.NormalizePath(exe);
         string normArgs = LaunchPathUtil.NormalizeArgs(args);
@@ -124,8 +206,10 @@ public sealed class AllowlistService
         lock (_lock)
         {
             ResolvedApp? match = null;
-            foreach (var app in _appMap.Values)
+            int matchId = 0;
+            foreach (var kv in _appMap)
             {
+                var app = kv.Value;
                 if (!LaunchPathUtil.PathsEqual(normExe, LaunchPathUtil.NormalizePath(app.Exe)))
                     continue;
                 if (!string.Equals(normArgs, LaunchPathUtil.NormalizeArgs(app.Args), StringComparison.OrdinalIgnoreCase))
@@ -143,9 +227,34 @@ public sealed class AllowlistService
                 }
 
                 match = app;
+                matchId = kv.Key;
             }
 
-            return match;
+            if (match != null)
+            {
+                matchedAppId = matchId;
+                return match;
+            }
+
+            // IFEO path: game EXE under @ADMIN install directory (not steam.exe -applaunch).
+            if (_adminGameByExe.TryGetValue(normExe, out var gameHit))
+            {
+                matchedAppId = gameHit.AppId;
+                _log.LogInformation(
+                    "Matched @ADMIN install-dir game exe={Exe} appId={AppId}",
+                    normExe, gameHit.AppId);
+                return new ResolvedApp
+                {
+                    Exe = gameHit.App.Exe,
+                    // Preserve IFEO/Steam-supplied args; allowlist launch line is steam -applaunch.
+                    Args = args ?? "",
+                    WorkingDir = gameHit.App.WorkingDir,
+                    Kind = AppKind.Exe,
+                    RunAsAdmin = true
+                };
+            }
+
+            return null;
         }
     }
 
@@ -158,6 +267,7 @@ public sealed class AllowlistService
         }
 
         Dictionary<int, ResolvedApp> newMap = new();
+        Dictionary<string, (int AppId, ResolvedApp App)> newAdminGames = new(StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -318,6 +428,36 @@ public sealed class AllowlistService
                 };
 
                 newMap[appId] = resolvedApp;
+
+                // Steam/Epic @ADMIN rows keep launcher exe on the AppID map; also index the
+                // install-dir game binary so IFEO play-elevated (game EXE, empty args) matches.
+                if (runAsAdmin
+                    && !string.IsNullOrWhiteSpace(installDir)
+                    && IsLauncherExe(exePath))
+                {
+                    string? gameExe = ResolvePrimaryGameExeFromInstallDir(installDir);
+                    if (!string.IsNullOrEmpty(gameExe))
+                    {
+                        string normGame = LaunchPathUtil.NormalizePath(gameExe);
+                        newAdminGames[normGame] = (appId, new ResolvedApp
+                        {
+                            Exe = gameExe,
+                            Args = "",
+                            WorkingDir = installDir,
+                            Kind = AppKind.Exe,
+                            RunAsAdmin = true
+                        });
+                        _log.LogInformation(
+                            "Allowlist IFEO game exe appId={AppId}: {Exe}",
+                            appId, gameExe);
+                    }
+                    else
+                    {
+                        _log.LogWarning(
+                            "Allowlist @ADMIN appId={AppId}: no game EXE under {Dir}",
+                            appId, installDir);
+                    }
+                }
             }
 
             lock (_lock)
@@ -325,14 +465,88 @@ public sealed class AllowlistService
                 _appMap.Clear();
                 foreach (var kv in newMap)
                     _appMap[kv.Key] = kv.Value;
+
+                _adminGameByExe.Clear();
+                foreach (var kv in newAdminGames)
+                    _adminGameByExe[kv.Key] = kv.Value;
             }
 
-            _log.LogInformation("AllowlistService loaded {Count} apps from resolved-appids.txt", newMap.Count);
+            _log.LogInformation(
+                "AllowlistService loaded {Count} apps, {IfeoCount} IFEO game EXE(s) from resolved-appids.txt",
+                newMap.Count, newAdminGames.Count);
         }
         catch (Exception ex)
         {
             _log.LogError(ex, "Failed to parse resolved-appids.txt");
         }
+    }
+
+    private static bool IsLauncherExe(string exePath)
+    {
+        string leaf = Path.GetFileName(exePath);
+        return !string.IsNullOrEmpty(leaf) && LauncherExeNames.Contains(leaf);
+    }
+
+    private static bool ShouldSkipInstallDirExe(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+            return true;
+        if (LauncherExeNames.Contains(fileName))
+            return true;
+        if (fileName.Equals("NextGPU.Launcher.exe", StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (string p in InstallDirExeSkipPatterns)
+        {
+            if (fileName.Contains(p, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Prefer folder-named EXE (TaskbarHero → TaskBarHero.exe); else largest top-level EXE.
+    /// </summary>
+    private static string? ResolvePrimaryGameExeFromInstallDir(string installDir)
+    {
+        if (string.IsNullOrWhiteSpace(installDir) || !Directory.Exists(installDir))
+            return null;
+
+        string dirName = Path.GetFileName(installDir.TrimEnd('\\', '/'));
+        FileInfo[] exes;
+        try
+        {
+            exes = new DirectoryInfo(installDir).GetFiles("*.exe", SearchOption.TopDirectoryOnly);
+            if (exes.Length == 0)
+            {
+                exes = new DirectoryInfo(installDir).GetFiles("*.exe", SearchOption.AllDirectories)
+                    .Where(f =>
+                    {
+                        string? parent = f.DirectoryName;
+                        if (parent == null) return false;
+                        string rel = Path.GetRelativePath(installDir, parent);
+                        return rel == "." || (rel.IndexOf(Path.DirectorySeparatorChar) < 0
+                                              && rel.IndexOf(Path.AltDirectorySeparatorChar) < 0);
+                    })
+                    .ToArray();
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        var candidates = exes
+            .Where(f => !ShouldSkipInstallDirExe(f.Name))
+            .ToList();
+        if (candidates.Count == 0)
+            return null;
+
+        FileInfo? preferred = candidates.FirstOrDefault(f =>
+            string.Equals(Path.GetFileNameWithoutExtension(f.Name), dirName, StringComparison.OrdinalIgnoreCase));
+        if (preferred != null)
+            return preferred.FullName;
+
+        return candidates.OrderByDescending(f => f.Length).First().FullName;
     }
 
     private string ResolveArgsFromJson(int appId, string fallbackArgs)

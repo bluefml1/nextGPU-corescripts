@@ -34,6 +34,7 @@ builder.Services
     .AddSingleton<SessionLauncher>()
     .AddSingleton<ElevatedLauncher>()
     .AddSingleton<LaunchCompanionService>()
+    .AddSingleton<GamePrereqService>()
     .AddSingleton<LaunchPipeServer>()
     .AddHostedService<NextGPUService>();
 

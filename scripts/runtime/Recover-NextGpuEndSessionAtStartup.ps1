@@ -376,6 +376,24 @@ function Ensure-RentalUser {
         try { Add-LocalGroupMember -Group $g -Member $User -ErrorAction Stop } catch { }
     }
 
+    # Re-apply Block Renter Surface to the recreated SID when the block flag is set.
+    $blockFlag = Join-Path $env:ProgramData 'nextGPU\rental-user-blocked.flag'
+    if ($User -ieq 'nextGPU' -and (Test-Path -LiteralPath $blockFlag)) {
+        $blockPs1 = $null
+        if ($repoRoot) {
+            $c = Join-Path $repoRoot 'scripts\desktop\Set-NextGpuRentalUserBlock.ps1'
+            if (Test-Path -LiteralPath $c) { $blockPs1 = $c }
+        }
+        if ($blockPs1) {
+            Write-RecoverLog "rental-user-blocked.flag present - re-applying Block Renter Surface to recreated '$User'..."
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $blockPs1 -Block -RentalUserName $User -SkipScheduledTask
+            Write-RecoverLog "Set-NextGpuRentalUserBlock.ps1 exit=$LASTEXITCODE"
+        }
+        else {
+            Write-RecoverLog "WARN: rental-user-blocked.flag present but Set-NextGpuRentalUserBlock.ps1 not found; NTFS denies NOT re-applied to '$User'."
+        }
+    }
+
     # Recreate only: an unattended first sign-in of the fresh profile can be interrupted
     # mid app-provisioning, which leaves sihost.exe crashing (0xC0000409) for that user.
     $reg = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
@@ -501,13 +519,6 @@ foreach ($user in $pendingUsers) {
         try { Remove-LocalGroupMember -Group 'NextGPURestricted' -Member $user -ErrorAction SilentlyContinue } catch { }
         try { Add-LocalGroupMember -Group 'Users' -Member $user -ErrorAction SilentlyContinue } catch { }
         Write-RecoverLog "nextGPU-steam left in Users only (not NextGPURestricted)."
-        # Re-arm profile isolation after recreate (folders may still be missing until first logon).
-        $iso = Join-Path $PSScriptRoot 'Set-NextGpuProfileIsolation.ps1'
-        if (Test-Path -LiteralPath $iso) {
-            $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            Start-Process -FilePath $ps -ArgumentList "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$iso`"" -Wait -WindowStyle Hidden | Out-Null
-            Write-RecoverLog 'Profile isolation re-armed after steam-user recovery.'
-        }
     }
     else {
         if (-not (Ensure-RentalUser -User $user)) {

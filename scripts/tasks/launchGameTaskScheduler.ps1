@@ -6,17 +6,15 @@
 
 .DESCRIPTION
     Logon chain (with nextGPU-PlayniteLogon):
-      1. nextGPU logs on → Playnite.DesktopApp starts elevated as NextGPU-Admin
-         (NextGPU-PlayElevated → NextGPUService).
-      2. This task runs as SYSTEM → Sunshine\scripts\launchGame.ps1.
-      3. launchGame waits for an Active nextGPU session + Sunshine appid, then
-         asks NextGPUService to launch:
-           - Steam: elevated steam.exe -applaunch {appId}
-           - Epic: elevated Playnite.DesktopApp.exe --start {guid}
-           - Desktop: direct .exe (elevated when @ADMIN / runAsAdmin)
+      1. AtLogOn any interactive user → Playnite elevated as NextGPU-Admin
+         (same as corre; recreate-safe).
+      2. This task runs as SYSTEM → Sunshine\scripts\launchGame.ps1 on any AtLogOn.
+      3. launchGame.ps1 exits unless nextGPU is Active + Sunshine appid present,
+         then asks NextGPUService (Steam = launch-as-steam-user when configured).
 
     Prefer C:\Program Files\Sunshine\scripts\launchGame.ps1 (deployed by
     Install-SunshineScripts). Falls back to the repo sunshine\launchGame.ps1.
+    Also ensures %ProgramData%\nextGPU\repo-root.txt when present.
 #>
 [CmdletBinding()]
 param(
@@ -63,10 +61,20 @@ if ($existing) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
 
+$setRepo = Join-Path $repoRoot 'scripts\runtime\Set-NextGpuRepoRoot.ps1'
+if (Test-Path -LiteralPath $setRepo) {
+    try {
+        & $setRepo -RepoRoot $repoRoot
+    }
+    catch {
+        Write-Warning "Set-NextGpuRepoRoot failed: $($_.Exception.Message)"
+    }
+}
+
 $psArg = '-ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File "{0}"' -f $scriptPath
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArg
 
-# Fire on any interactive logon; launchGame.ps1 itself exits 0 unless nextGPU is Active + appid present.
+# corre-style: fire on any interactive logon; launchGame.ps1 skips unless nextGPU is Active.
 $cimTriggerClass = Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName 'MSFT_TaskLogonTrigger'
 $trigger = New-CimInstance -CimClass $cimTriggerClass -ClientOnly
 $trigger.UserId = $null
@@ -94,6 +102,7 @@ Enable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Nul
 
 Write-Host "[*] Registered scheduled task: $TaskName"
 Write-Host "    Principal: SYSTEM (Highest) - pipe access to NextGPUService"
+Write-Host "    Trigger:   AtLogOn any interactive user"
 Write-Host "    Script:    $scriptPath"
 Write-Host "    Pair with: nextGPU-PlayniteLogon (elevated Playnite --startdesktop as NextGPU-Admin)"
 

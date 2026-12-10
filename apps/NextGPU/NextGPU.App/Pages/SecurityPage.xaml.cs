@@ -27,6 +27,7 @@ public partial class SecurityPage : Page
         BuildSteam();
         BuildAppControl();
         BuildVerify();
+        BlockRenterSurfaceFrame.Navigate(new BlockUserPage());
         RefreshChips();
     }
 
@@ -352,6 +353,19 @@ public partial class SecurityPage : Page
         ActionPageTools.AddPowerShellButton(HostPanel, "1.10 Check secret locations",
             @"scripts\runtime\Test-NextGpuSecretLocations.ps1", "", keepConsoleOpen: true,
             helpText: "Fails if admincred is missing or secrets sit under user-writable folders.");
+        ActionPageTools.AddPowerShellButton(HostPanel, "1.10b Set repo-root.txt (Sunshine/steam runtime)",
+            @"scripts\runtime\Set-NextGpuRepoRoot.ps1", "", keepConsoleOpen: true,
+            helpText: "Writes %ProgramData%\\nextGPU\\repo-root.txt so launchGame can find Start-NextGpuSteamClient.ps1.");
+        AddConfirmed(HostPanel, "1.11 Hide NextGPU-Admin & nextGPU-steam on lock screen + Deny Admin RDP",
+            @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "-Apply",
+            "Hide NextGPU-Admin and nextGPU-steam from the lock/sign-in screen and deny RDP for NextGPU-Admin?\n\nRemoves SeDenyInteractiveLogonRight on NextGPU-Admin so service elevate / prereqs (CreateProcessWithLogonW) keep working.\nRequires another Administrators account (e.g. NextGPU-Authority).",
+            "SpecialAccounts\\UserList=0 for NextGPU-Admin + nextGPU-steam; SeDenyRemoteInteractive for NextGPU-Admin (keeps CreateProcessWithLogonW working).");
+        ActionPageTools.AddPowerShellButton(HostPanel, "1.11b Clear RDP deny & unhide lock-screen users (recovery)",
+            @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "-Clear", keepConsoleOpen: true,
+            helpText: "Clears deny-interactive/deny-RDP lists, unhides SpecialAccounts\\UserList, and restores Administrators + Remote Desktop Users RDP allow.");
+        ActionPageTools.AddPowerShellButton(HostPanel, "1.11c Show lock-screen / RDP / shutdown status",
+            @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "-StatusOnly", keepConsoleOpen: true,
+            helpText: "Prints USER_RIGHTS, SpecialAccounts\\UserList hidden users, and ShutdownWithoutLogon lock-screen power policy.");
     }
 
     private void BuildSteam()
@@ -359,12 +373,9 @@ public partial class SecurityPage : Page
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.1 Create nextGPU-steam",
             @"scripts\runtime\Install-NextGpuSteamUser.ps1", "", keepConsoleOpen: true,
             helpText: "Local non-admin Steam identity; password stored in steam-user.cred.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "2.2 Grant Steam library ACL (steam user)",
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.2 Grant Steam library ACL & deny nextGPU on all disks",
             @"scripts\runtime\Grant-SteamLibrarySteamUserAcl.ps1", "-IncludeAdmin", keepConsoleOpen: true,
-            helpText: "Modify for nextGPU-steam on games and staging; deny write for nextGPU; deny new folders on common.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "2.3 Isolate profiles",
-            @"scripts\runtime\Set-NextGpuProfileIsolation.ps1", "", keepConsoleOpen: true,
-            helpText: "Deny nextGPU-steam on C:\\Users\\nextGPU and nextGPU on the steam profile.");
+            helpText: "Modify for nextGPU-steam on Steam library; deny nextGPU full access on all non-system disks, other user profiles, and custom C:\\ folders (keeps C:\\Users\\nextGPU and OS paths).");
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.4 Start Steam as nextGPU-steam",
             @"scripts\runtime\Start-NextGpuSteamClient.ps1", "", keepConsoleOpen: true,
             helpText: "Uses the DPAPI steam-user secret. Does not elevate Steam.");
@@ -374,9 +385,20 @@ public partial class SecurityPage : Page
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.6 Clear session AppID",
             @"scripts\runtime\Set-NextGpuSessionAppId.ps1", "-Clear", keepConsoleOpen: true,
             helpText: "Unbinds the rental AppID gate.");
-        ActionPageTools.AddPowerShellButton(SteamPanel, "Clear interactive/RDP deny (recovery)",
-            @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "", keepConsoleOpen: true,
-            helpText: "Retired feature: clears old NextGPU-Admin deny-logon/deny-RDP lists and restores Allow-RDP for Administrators.");
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.7 Ensure Steam game prereqs (Admin)",
+            @"scripts\runtime\Ensure-NextGpuGamePrereqs.ps1", "", keepConsoleOpen: true,
+            helpText: "Pipe ensure-game-prereqs for -AppId / -InstallDirectory before Steam Play. Sets HasRunKey; skips Firewall. Log: %ProgramData%\\nextGPU\\logs\\game-prereqs.log");
+        AddConfirmed(SteamPanel, "2.8 Register IFEO from allowlist (non-Steam @ADMIN)",
+            @"scripts\runtime\Sync-NextGpuGameIfeoFromAllowlist.ps1", "-Apply",
+            "Register HKLM IFEO for non-Steam @ADMIN game EXEs only?\n\nSteam titles are skipped (early ensure-game-prereqs + normal nextGPU-steam Play).\nStale Steam IFEO keys are cleared.\nAnti-cheat may reject Debugger — test per title.\nOps only (Authority).",
+            "Syncs IFEO from resolved-appids.txt non-Steam @ADMIN EXEs. Skips Steam / steam.exe -applaunch.");
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.8b Show IFEO + allowlist status",
+            @"scripts\runtime\Sync-NextGpuGameIfeoFromAllowlist.ps1", "-Status", keepConsoleOpen: true,
+            helpText: "Lists non-Steam @ADMIN candidates and current NextGPU IFEO Debugger keys.");
+        AddConfirmed(SteamPanel, "2.8c Clear all NextGPU IFEO entries",
+            @"scripts\runtime\Sync-NextGpuGameIfeoFromAllowlist.ps1", "-Clear",
+            "Remove all HKLM IFEO Debugger entries that point at NextGPU.Launcher / --play-elevated?",
+            "Break-glass / anti-cheat exception cleanup. Same family as Security rollback IFEO wipe.");
     }
 
     private void BuildAppControl()

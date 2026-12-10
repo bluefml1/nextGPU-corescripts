@@ -44,8 +44,32 @@ internal static class Program
             if (args.Length > 0 &&
                 string.Equals(args[0], "--play-elevated", StringComparison.OrdinalIgnoreCase))
             {
-                exitCode = PlayElevatedClient.Run(args.Skip(1).ToArray());
+                exitCode = PlayElevatedClient.Run(args.Skip(1).ToArray(), pipeOp: "launch-elevated");
                 return exitCode;
+            }
+
+            if (args.Length > 0 &&
+                string.Equals(args[0], "--play-as-steam-user", StringComparison.OrdinalIgnoreCase))
+            {
+                // Playnite / helpers as nextGPU-steam (not NextGPU-Admin).
+                exitCode = PlayElevatedClient.Run(args.Skip(1).ToArray(), pipeOp: "launch-as-steam-user");
+                return exitCode;
+            }
+
+            if (args.Length > 0 &&
+                string.Equals(args[0], "--prepare-steam-play", StringComparison.OrdinalIgnoreCase))
+            {
+                exitCode = PrepareSteamPlayClient.Run(args.Skip(1).ToArray());
+                return exitCode;
+            }
+
+            if (args.Length > 0 &&
+                string.Equals(args[0], "--notify", StringComparison.OrdinalIgnoreCase))
+            {
+                string title = args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1]) ? args[1] : "Game Launcher";
+                string text = args.Length >= 3 && !string.IsNullOrWhiteSpace(args[2]) ? args[2] : "Game is launching, please wait...";
+                ShowSessionNotification(title, text);
+                return 0;
             }
 
             BeginStderrCapture();
@@ -62,7 +86,14 @@ internal static class Program
                 return exitCode;
             }
 
-            if (!TryParseArgs(args, out string? cwd, out string target, out string? targetArgs, out bool asAdmin, out string? parseError))
+            if (!TryParseArgs(
+                    args,
+                    out string? cwd,
+                    out string target,
+                    out string? targetArgs,
+                    out bool asAdmin,
+                    out string? logonUser,
+                    out string? parseError))
             {
                 WriteResult(ok: false, pid: 0, error: parseError ?? "usage");
                 Log($"FATAL parse: {parseError}");
@@ -71,22 +102,26 @@ internal static class Program
                 return exitCode;
             }
 
-            Log($"Parsed cwd={cwd ?? "(null)"} target={target} args={targetArgs ?? "(none)"} asAdmin={asAdmin}");
+            bool needsLogon = asAdmin || !string.IsNullOrWhiteSpace(logonUser);
+            if (asAdmin)
+                logonUser = "NextGPU-Admin";
+
+            Log($"Parsed cwd={cwd ?? "(null)"} target={target} args={targetArgs ?? "(none)"} asAdmin={asAdmin} logonUser={logonUser ?? "(none)"}");
             LogPathState(target, cwd);
 
             string? adminPassword = null;
-            if (asAdmin)
+            if (needsLogon)
             {
                 // Service writes one password line on stdin (never on cmdline).
                 try { adminPassword = Console.In.ReadLine(); } catch { }
                 if (string.IsNullOrEmpty(adminPassword))
                 {
-                    WriteResult(ok: false, pid: 0, error: "as-admin requires password on stdin");
-                    Log("FATAL: missing admin password on stdin");
+                    WriteResult(ok: false, pid: 0, error: "as-admin/as-user requires password on stdin");
+                    Log("FATAL: missing logon password on stdin");
                     exitCode = 1;
                     return exitCode;
                 }
-                Log("as-admin: password received on stdin (not logged)");
+                Log($"{(asAdmin ? "as-admin" : "as-user")}: password received on stdin (not logged)");
             }
 
             if (TryForwardPlayniteStart(target, targetArgs, out string? forwardError, out uint forwardedPid))
@@ -129,9 +164,9 @@ internal static class Program
 
             if (useShell)
             {
-                if (asAdmin)
+                if (needsLogon)
                 {
-                    WriteResult(ok: false, pid: 0, error: "as-admin does not support ShellExecute targets");
+                    WriteResult(ok: false, pid: 0, error: "as-admin/as-user does not support ShellExecute targets");
                     exitCode = 1;
                     return exitCode;
                 }
@@ -155,10 +190,17 @@ internal static class Program
             bool launched;
             uint createPid;
             string? createErr;
-            if (asAdmin)
+            if (needsLogon)
             {
                 launched = LaunchViaCreateProcessWithLogon(
-                    target, targetArgs, cwd, adminPassword!, out createPid, out createErr);
+                    target,
+                    targetArgs,
+                    cwd,
+                    logonUser!,
+                    adminPassword!,
+                    out createPid,
+                    out createErr,
+                    markElevatedChild: asAdmin);
             }
             else
             {
@@ -177,7 +219,7 @@ internal static class Program
             }
 
             WriteResult(ok: true, pid: createPid, error: null);
-            Log($"Launch ok pid={createPid} (asAdmin={asAdmin})");
+            Log($"Launch ok pid={createPid} (asAdmin={asAdmin} logonUser={logonUser ?? "(none)"})");
             exitCode = 0;
             return exitCode;
         }
@@ -236,6 +278,26 @@ internal static class Program
         catch (Exception ex)
         {
             Log($"LogPathState failed: {ex.Message}");
+        }
+    }
+
+    private static void ShowSessionNotification(string title, string text)
+    {
+        try
+        {
+            using var icon = new System.Windows.Forms.NotifyIcon
+            {
+                Icon = System.Drawing.SystemIcons.Application,
+                Visible = true,
+                Text = title.Length > 63 ? title[..63] : title
+            };
+            icon.ShowBalloonTip(5000, title, text, System.Windows.Forms.ToolTipIcon.Info);
+            Thread.Sleep(6000);
+            icon.Visible = false;
+        }
+        catch
+        {
+            // Notification is best-effort only.
         }
     }
 
@@ -351,12 +413,14 @@ internal static class Program
         out string target,
         out string? targetArgs,
         out bool asAdmin,
+        out string? logonUser,
         out string? error)
     {
         cwd = null;
         target = "";
         targetArgs = null;
         asAdmin = false;
+        logonUser = null;
         error = null;
 
         var remaining = new List<string>();
@@ -367,7 +431,7 @@ internal static class Program
             {
                 if (i + 1 >= args.Length)
                 {
-                    error = "Usage: NextGPU.Launcher [--as-admin] --cwd <dir> -- <target> [args...]";
+                    error = "Usage: NextGPU.Launcher [--as-admin|--as-user <name>] --cwd <dir> -- <target> [args...]";
                     return false;
                 }
                 cwd = args[++i];
@@ -377,6 +441,22 @@ internal static class Program
             if (string.Equals(a, "--as-admin", StringComparison.OrdinalIgnoreCase))
             {
                 asAdmin = true;
+                continue;
+            }
+
+            if (string.Equals(a, "--as-user", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length)
+                {
+                    error = "Usage: NextGPU.Launcher --as-user <name> --cwd <dir> -- <target> [args...]";
+                    return false;
+                }
+                logonUser = args[++i].Trim().Trim('"');
+                if (string.IsNullOrWhiteSpace(logonUser))
+                {
+                    error = "--as-user requires a non-empty account name";
+                    return false;
+                }
                 continue;
             }
 
@@ -391,7 +471,13 @@ internal static class Program
 
         if (remaining.Count == 0)
         {
-            error = "Usage: NextGPU.Launcher [--as-admin] --cwd <dir> -- <target> [args...]";
+            error = "Usage: NextGPU.Launcher [--as-admin|--as-user <name>] --cwd <dir> -- <target> [args...]";
+            return false;
+        }
+
+        if (asAdmin && !string.IsNullOrWhiteSpace(logonUser))
+        {
+            error = "Specify only one of --as-admin or --as-user";
             return false;
         }
 
@@ -422,6 +508,21 @@ internal static class Program
         out string? error,
         bool requireStayAlive = true)
     {
+        return LaunchViaCreateProcessWithLogon(
+            exe, args, cwd, "NextGPU-Admin", password, out pid, out error, requireStayAlive, markElevatedChild: true);
+    }
+
+    private static bool LaunchViaCreateProcessWithLogon(
+        string exe,
+        string? args,
+        string? cwd,
+        string userName,
+        string password,
+        out uint pid,
+        out string? error,
+        bool requireStayAlive = true,
+        bool markElevatedChild = true)
+    {
         pid = 0;
         error = null;
 
@@ -441,13 +542,16 @@ internal static class Program
         if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
             workDir = null;
 
-        const string adminUser = "NextGPU-Admin";
-        const string adminDomain = ".";
+        const string domain = ".";
 
-        Log($"CreateProcessWithLogonW user={adminDomain}\\{adminUser} cmdline={commandLine}");
+        Log($"CreateProcessWithLogonW user={domain}\\{userName} cmdline={commandLine}");
         Log($"CreateProcessWithLogonW workDir={workDir ?? "(null)"}");
         // Marker for hosts that skip IFEO when this env is set on the child (inherited).
-        Environment.SetEnvironmentVariable("NEXTGPU_ELEVATED_CHILD", "1");
+        // Only for Admin elevate — Steam-as-nextGPU-steam must not claim elevated child.
+        if (markElevatedChild)
+            Environment.SetEnvironmentVariable("NEXTGPU_ELEVATED_CHILD", "1");
+        else
+            Environment.SetEnvironmentVariable("NEXTGPU_ELEVATED_CHILD", null);
 
         var si = new Native.STARTUPINFO
         {
@@ -459,8 +563,8 @@ internal static class Program
         };
 
         bool ok = Native.CreateProcessWithLogonW(
-            adminUser,
-            adminDomain,
+            userName,
+            domain,
             password,
             Native.LOGON_WITH_PROFILE,
             null,

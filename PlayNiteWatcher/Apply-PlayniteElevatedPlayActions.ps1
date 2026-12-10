@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Rewrite Playnite play actions so Steam + Admin-marked Desktop games elevate via NextGPUService.
@@ -6,8 +6,9 @@
 .DESCRIPTION
   Deploys NextGPU-PlayElevated.ps1 to %ProgramData%\nextGPU\scripts\, then updates games.db:
 
-  - Steam (PluginId CB91DFC9-...): always File action -> NextGPU.Launcher --play-elevated
-    -Exe steam.exe -Args "-applaunch {SteamAppId}"
+  - Steam (PluginId CB91DFC9-...): File action -> NextGPU.Launcher --prepare-steam-play
+    --exe steam.exe --args "-applaunch {SteamAppId}" --install-dir {InstallDirectory}
+    (Service ensure Admin prereqs + overlay, then launch-as-steam-user — not Admin Steam)
     (does not nest Playnite --start; avoids single-instance handoff as nextGPU).
   - Epic: left on library plugin action (skip).
   - Desktop: only allowlist runAsAdmin=true or resolved-appids.txt @ADMIN File exes.
@@ -292,6 +293,52 @@ function New-ElevateWrapperArguments {
     return [string]::Join(' ', $argParts)
 }
 
+function New-PrepareSteamPlayWrapperArguments {
+    param(
+        [Parameter(Mandatory)][string]$SteamExe,
+        [Parameter(Mandatory)][string]$SteamArgs,
+        [Parameter(Mandatory)][string]$InstallDirectory,
+        [string]$SteamCwd = '',
+        [string]$AppId = ''
+    )
+
+    $argParts = New-Object System.Collections.Generic.List[string]
+    [void]$argParts.Add('--prepare-steam-play')
+    [void]$argParts.Add('--exe')
+    [void]$argParts.Add(('"{0}"' -f $SteamExe))
+    if ($SteamCwd) {
+        [void]$argParts.Add('--cwd')
+        [void]$argParts.Add(('"{0}"' -f $SteamCwd))
+    }
+    [void]$argParts.Add('--args')
+    [void]$argParts.Add(('"{0}"' -f ($SteamArgs -replace '"', '\"')))
+    [void]$argParts.Add('--install-dir')
+    [void]$argParts.Add(('"{0}"' -f $InstallDirectory))
+    if ($AppId) {
+        [void]$argParts.Add('--app-id')
+        [void]$argParts.Add($AppId)
+    }
+    return [string]::Join(' ', $argParts)
+}
+
+function Test-IsSteamPreparePlayAction {
+    param(
+        [string]$Path,
+        [string]$Arguments,
+        [string]$SteamAppId,
+        [string]$SteamExe,
+        [string]$InstallDirectory
+    )
+    if ([string]::IsNullOrWhiteSpace($SteamAppId)) { return $false }
+    if ([string]::IsNullOrWhiteSpace($InstallDirectory)) { return $false }
+    $blob = ('{0} {1}' -f $Path, $Arguments)
+    if ($blob -notmatch '(?i)--prepare-steam-play') { return $false }
+    $escapedApp = [regex]::Escape($SteamAppId)
+    if ($blob -notmatch ("(?i)-applaunch\s+$escapedApp\b")) { return $false }
+    $escapedDir = [regex]::Escape($InstallDirectory.TrimEnd('\', '/'))
+    return ($blob -match ("(?i)--install-dir\s+`"?$escapedDir"))
+}
+
 function Set-ElevatedPlayniteGameAction {
     param(
         $Collection,
@@ -366,7 +413,7 @@ try {
             continue
         }
 
-        # Steam: elevate steam.exe -applaunch {AppId} as NextGPU-Admin (no nested Playnite --start).
+        # Steam: prepare prereqs (Service Admin) then steam -applaunch as nextGPU-steam.
         if ($pluginId -ieq $SteamPluginId) {
             $isInstalled = $true
             if ($doc.ContainsKey('IsInstalled')) {
@@ -390,23 +437,31 @@ try {
                 continue
             }
 
-            if (Test-IsSteamElevatedApplaunchAction -Path $path -Arguments $existingArgs -SteamAppId $steamAppId -SteamExe $steamExe) {
+            $keepInstall = [string]$game.InstallDirectory
+            if ([string]::IsNullOrWhiteSpace($keepInstall) -or -not (Test-Path -LiteralPath $keepInstall)) {
+                Write-ApplyLog 'WARN' "Skip Steam (no InstallDirectory): $($game.Name) appId=$steamAppId"
+                $skipped++
+                continue
+            }
+
+            if (Test-IsSteamPreparePlayAction -Path $path -Arguments $existingArgs -SteamAppId $steamAppId -SteamExe $steamExe -InstallDirectory $keepInstall) {
                 $already++
                 continue
             }
 
             $steamWork = Split-Path -Parent $steamExe
             $applaunchArgs = "-applaunch $steamAppId"
-            $wrapperArgs = New-ElevateWrapperArguments `
-                -TargetExe $steamExe `
-                -WorkingDir $steamWork `
-                -TargetArgs $applaunchArgs
+            $wrapperArgs = New-PrepareSteamPlayWrapperArguments `
+                -SteamExe $steamExe `
+                -SteamArgs $applaunchArgs `
+                -InstallDirectory $keepInstall `
+                -SteamCwd $steamWork `
+                -AppId $steamAppId
 
-            $keepInstall = [string]$game.InstallDirectory
             if (Set-ElevatedPlayniteGameAction `
                     -Collection $collection `
                     -Doc $doc `
-                    -Name ("Steam: {0} => steam -applaunch {1}" -f $game.Name, $steamAppId) `
+                    -Name ("Steam: {0} => prepare + steam -applaunch {1}" -f $game.Name, $steamAppId) `
                     -InstallDirectoryKeep $keepInstall `
                     -WrapperArgs $wrapperArgs `
                     -ActionWorkingDir $steamWork `

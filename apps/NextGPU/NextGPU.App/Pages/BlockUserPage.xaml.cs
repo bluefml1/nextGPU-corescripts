@@ -77,7 +77,7 @@ public partial class BlockUserPage : Page
             "• create/delete on C:\\ outside the profile will be denied\n" +
             "• Playnite and games stay launchable\n\n" +
             "Continue?",
-            "NextGPU — Block User",
+            "NextGPU — Block Renter Surface",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes)

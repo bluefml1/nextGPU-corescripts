@@ -18,8 +18,8 @@ This document records **what we discussed and locked in**. Prefer this over olde
 - Per rental session: only the **selected AppID** may be launched via NextGPU (pipe + session ACL).
 - Prefer **auto / fleet-friendly** controls (~100 hosts). No per-update ops (no hash-per-game). Prefer **no host reboot during rental**; WDAC/MI first enablement belongs on the **gold image** (one-time reboot OK).
 - **Reduce Admin blast radius:** Steam UI / CEF must **not** run as NextGPU-Admin. Games that need Admin are elevated **only** via NextGPU Service.
-- **NextGPU-Admin** is the Service elevate identity. **Do not** apply secedit deny-interactive / deny-RDP for that account (retired after RDP lockouts). Prefer Authority for ops RDP; AppLocker may still exclude NextGPU-Admin from ops shells.
-- Renter pressing **Play in Steam UI** remains a normal action (Steam process is the dedicated non-admin user); elevation for Admin games is **enforced under that click** (IFEO), not via user-editable Launch Options.
+- **NextGPU-Admin** is the Service elevate identity. **Deny interactive + RDP logon** for that account via secedit (`Set-NextGpuDenyInteractiveLogon.ps1 -Apply`), with safeguards (other Administrators member required; refuse if logged on as NextGPU-Admin). Ops RDP = **NextGPU-Authority**. AppLocker may still exclude NextGPU-Admin from ops shells. Clear/rollback remains break-glass.
+- Renter pressing **Play in Steam UI** remains a normal action (Steam as `nextGPU-steam`). **Steam game Admin prereqs** are prepared **early** via Service `ensure-game-prereqs` (Sunshine `launchGame` / Playnite `--prepare-steam-play`) — **not** IFEO (too late; InstallScript already ran). IFEO remains for **non-Steam** `@ADMIN` titles only.
 - **No rental session opens until pre-session verify passes** (host/script gate before the renter is admitted).
 
 ---
@@ -33,7 +33,8 @@ This document records **what we discussed and locked in**. Prefer this over olde
 | **Steam process identity** | Steam = **`nextGPU-steam` only** (non-admin). Steam is **never** NextGPU-Admin. |
 | **Steam process identity (interim / today)** | Hosts may still elevate `steam.exe -applaunch` as **NextGPU-Admin** until the split ships. **Legacy** — migrate to locked flow above. |
 | **Game elevation** | Game binaries that need Admin are started by **NextGPU Service** (`launch-elevated` / allowlist `RunAsAdmin`). Steam stays medium integrity under `nextGPU-steam`. |
-| **Steam UI → Admin game** | **IFEO (HKLM)** on the game EXE → `NextGPU.Launcher` (as `nextGPU-steam`) → named pipe → Service elevates. Play in Steam UI stays normal; `nextGPU` **cannot** clear HKLM IFEO. |
+| **Steam Play + Admin prereqs** | Early **`ensure-game-prereqs`** (InstallScript Admin `Run Process` + protected `Copy Files` + HasRunKey) then `launch-as-steam-user` / normal `Game.exe`. **No Steam IFEO.** Steam UI alone (no prior Ensure) = Case 3 idle. |
+| **Non-Steam → Admin game** | **IFEO (HKLM)** on the game EXE → `NextGPU.Launcher` → pipe → Service elevates. |
 | **Steam Launch Options / `%command%` wrap** | **Rejected as security boundary** — editable by the Steam process user; not enforcement. |
 | Steam / library ACL | **Rewrite around principals:** `nextGPU-steam` = Modify (ApprovedDirs + client/userdata as needed); deny new dirs under `common`; NextGPU-Admin Full only where elevated games need write. **`nextGPU` = restricted hard** — no Modify/Full on Steam library/client; do not rely on “Users RX” as a privilege for the renter on those trees. Extend/replace `Grant-SteamLibraryAdminAcl` accordingly. |
 | **`nextGPU-steam` ↔ other users’ folders** | **LOCKED — block.** `nextGPU-steam` must **not** read/write/list other users’ profile trees (`C:\Users\nextGPU\…`, other local profiles, their Desktop/Downloads/Documents/AppData, etc.). Enforce with **NTFS ACL deny / remove Users-group grants** on those profiles — **not** by relying on the other account having a password. Empty / no password on `nextGPU` (or any peer user) must **not** imply cross-profile access for `nextGPU-steam`. Symmetrically keep `nextGPU` out of `nextGPU-steam`’s profile except where an explicit, documented exception is required. |
@@ -57,7 +58,7 @@ This document records **what we discussed and locked in**. Prefer this over olde
 | Managed Installer on each Steam game EXE | **Rejected** — Steam (not the game EXE) writes updates |
 | **Managed Installer — first App Control step** | **Yes, non-Steam only** — Garena, HoYoPlay, LevelUp, Epic (installer/updater EXEs only). Steam stays ACL + later path/publisher |
 | WDAC Option 13 | **Enable when MI is turned on** for non-Steam launchers + `appidsvc` + `AppLockerFltr`. Not used to trust Steam |
-| **Interactive logon — NextGPU-Admin** | **RETIRED — do not deny.** SeDenyInteractive / SeDenyRemoteInteractive for NextGPU-Admin **removed** (caused RDP lockouts). Prefer ops discipline + AppLocker shell exclude; `Set-NextGpuDenyInteractiveLogon.ps1` is **clear/recovery only**. Renter `nextGPU` interactive OK; Steam as `nextGPU-steam` OK. |
+| **Interactive logon — NextGPU-Admin** | **LOCKED.** Apply `SeDenyInteractiveLogonRight` + `SeDenyRemoteInteractiveLogonRight` for **NextGPU-Admin only** (`Set-NextGpuDenyInteractiveLogon.ps1 -Apply`). Merge (keep Guest). Require another local Administrators member (e.g. **NextGPU-Authority**); refuse Apply if current user is NextGPU-Admin. Keep `SeRemoteInteractiveLogonRight` = Administrators + Remote Desktop Users. Clear (`-Clear`) / Security rollback = break-glass. Renter `nextGPU` interactive OK; Steam as `nextGPU-steam` OK. |
 | Shell deny (cmd / PowerShell) | **LOCKED — Phase 4, with AppLocker.** **Allow=*** for **BUILTIN\Administrators** (all admin accounts, including renamed Authority). **Deny** shells for exact **`nextGPU`**. **Exclude NextGPU-Admin** from ops shells (Deny shell tools for that exact user — Deny beats Administrators Allow; Service-elevated **games** still allowed). Script collection **NotConfigured**. Audit→Enforce. Clear via `Clear-NextGpuAppControl.ps1` / WinRE. |
 | **LOLBin restrictions (A1)** | **LOCKED — P1 (with AppLocker 2b), after P0.** For group/`nextGPU` only: AppLocker (and later WDAC) **deny or tightly restrict** common LOLBins used to run payload without a custom exe (e.g. `mshta`, `rundll32`, `regsvr32`, `certutil`, `bitsadmin`, `wscript`/`cscript`, `msbuild` — exact list tuned on gold image Audit). Do **not** delete System32 binaries. Do **not** apply these denies to SYSTEM / NextGPU-Admin / `nextGPU-steam` unless a title breaks and is exception-listed. Complements path execute-deny (Downloads/Desktop/Temp); does **not** replace P0 (Sunshine/service ACL/UAC/LAPS) or Steam ACL. |
 | **PowerShell CLM (A1)** | **LOCKED — P1.** Enable **Constrained Language Mode for `nextGPU` only** (renter). **Admin / SYSTEM / ops automation keep Full Language.** Reduces PS cradles/.NET abuse in the rental session. Pair with AppLocker script rules where needed. Not a substitute for pipe/Steam hardening. |
@@ -171,7 +172,7 @@ Session / Play
 | `Game.exe` (when `@ADMIN` / policy says so) | NextGPU-Admin via Service | Titles that truly need elevation |
 | Other games | `nextGPU-steam` if no Admin required | Least privilege |
 | Streamed desktop user | **`nextGPU`** | Renter surface — ACL restricted off Steam/library; **interactive logon OK** |
-| **NextGPU-Admin** | Service elevate only | **No interactive logon**; excluded from ops shells |
+| **NextGPU-Admin** | Service elevate only | **No interactive/RDP logon** (1.11 Apply); excluded from ops shells |
 | **Other Administrators** (e.g. **NextGPU-Authority** = renamed built-in admin) | RDP / Controller setup | **Interactive logon OK** |
 
 **Why this replaced “Steam always Admin” (and why not Steam-as-`nextGPU`):**  
@@ -188,7 +189,7 @@ Steam **only updates if its process can write the library**. That Write must **n
 
 | Action | `nextGPU` (renter) | `nextGPU-steam` | NextGPU-Admin |
 | ------ | ------------------ | ----------------- | ------------- |
-| Interactive logon (console / RDP / stream desktop) | **Yes** (renter) | Only as needed for Service session inject — prefer no standalone Admin-style desktop | **Yes** (deny interactive retired; prefer not to use for ops) |
+| Interactive logon (console / RDP / stream desktop) | **Yes** (renter) | Only as needed for Service session inject — prefer no standalone Admin-style desktop | **No** (SeDenyInteractive + SeDenyRemoteInteractive) |
 | Useful rights on Steam client / library | **None / restricted** (locked) | Yes (Modify as granted) | Full where needed for elevated games |
 | Access other user’s profile (`C:\Users\<other>\…`) | Own profile only | **No** (ACL deny — password on peer irrelevant) | Ops/SYSTEM only as needed |
 | Create new folder under `steamapps\common` | No | **No** (DENY AD/WD on `common`) | **No** (same deny) |
@@ -198,27 +199,31 @@ Steam **only updates if its process can write the library**. That Write must **n
 Code: `scripts/runtime/Steam-LibraryAcl.ps1` → rework principals: grant **`nextGPU-steam`**, **restrict `nextGPU`**, keep deny-new-on-`common`.  
 Also harden **profile ACLs** so `nextGPU-steam` cannot traverse other users’ folders (do not rely on “user has a password”).
 
-### 4.4 Steam UI Play + IFEO (enforcement)
+### 4.4 Early Steam prereqs + IFEO (non-Steam only)
+
+**Steam (locked):** know AppID/install dir from `launchGame.ps1` or Playnite → Service `ensure-game-prereqs` (Admin-predicted InstallScript steps; skip Firewall / `AsCurrentUser`) → set run keys → Steam `-applaunch` as `nextGPU-steam` → normal `Game.exe`. Host overlay on Playnite prepare path. Status: `%ProgramData%\nextGPU\prereq-status.json`.
+
+**Non-Steam @ADMIN IFEO (enforcement)**
 
 ```text
-User clicks Play in Steam (normal; process = nextGPU-steam)
-  → Steam CreateProcess(Game.exe) as nextGPU-steam
-  → IFEO Debugger (HKLM) runs NextGPU.Launcher instead
+Epic/Desktop @ADMIN CreateProcess(Game.exe)
+  → IFEO Debugger (HKLM) runs NextGPU.Launcher --play-elevated
   → Launcher connects \\.\pipe\NextGPUControl
   → JSON { op: "launch-elevated", exe, args, workingDir }
   → Service allowlist / RunAsAdmin → Game.exe as NextGPU-Admin
 ```
 
 - **IFEO ≈ redirect**, not “block and hand to Service.” Service never receives the IFEO callback directly.
-- Service/SYSTEM spawn of the real game must **avoid IFEO recursion** (implementation detail when building).
-- **Anti-cheat:** IFEO “Debugger” is often detected — **per-title test** required; titles that break may stay non-IFEO and launch only via Sunshine/pipe, or temporary exception — still **without** giving `nextGPU` library write.
+- Service/SYSTEM spawn of the real game must **avoid IFEO recursion**.
+- **Anti-cheat:** IFEO “Debugger” is often detected — **per-title test**; clear IFEO for titles that break.
+- **Steam titles:** do **not** register IFEO; use early `ensure-game-prereqs` instead.
 
 ### 4.5 Rejected / weak alternatives (discussed)
 
 | Idea | Verdict |
 | ---- | ------- |
 | Run Steam as `nextGPU` (renter) | **Rejected** — renter would own Steam + need library write |
-| Interactive logon deny via secedit for NextGPU-Admin | **Retired** — do not apply; clear with `Set-NextGpuDenyInteractiveLogon.ps1` if already locked |
+| Interactive logon deny via secedit for NextGPU-Admin | **LOCKED** — `Set-NextGpuDenyInteractiveLogon.ps1 -Apply` (safeguards); `-Clear` / rollback = unlock |
 | Elevate via Steam Launch Options + `%command%` | Editable — **not** enforcement |
 | Wrapper replacing `Game.exe` on disk | Steam update overwrites; weak with Write ACL |
 | Steam non-admin **without** Write for that user | **Cannot** self-update — rejected as UX |
@@ -296,7 +301,7 @@ Playnite logon elevate / companions: **system exceptions** (not the rented game 
 - Steam = `nextGPU-steam` (non-admin) with library Write; `nextGPU` hard-restricted off Steam/library  
 - No Workshop/mods on catalog titles; Steam titles treated as preinstalled/reviewed depots  
 - Pre-session verify gate; EndSession wipe Steam profile + recreate `nextGPU` / `nextGPU-steam` / NextGPU-Admin  
-- Secrets only on Admin/SYSTEM paths; interactive/RDP deny for NextGPU-Admin is retired  
+- Secrets only on Admin/SYSTEM paths; interactive/RDP deny for NextGPU-Admin (**Apply** with Authority safeguard)  
 
 - Pipe F-01–F-03 held; renter reaches the host via Sunshine/Moonlight only  
 - Renter may abuse **their own** session as `nextGPU` (accepted — not a “system compromise” goal)
@@ -378,8 +383,8 @@ Optional later: dedicated `docs/PRIV-ESC-CHECKLIST.md` mirroring A1–A12 with o
 | **1a+** | **Pre-session verify** script gate — fail ⇒ do not enter session; refresh baseline after controlled updates | **Partial** — `startSession.ps1` calls `Invoke-NextGpuSunshineSecurityHooks -Phase StartSession` (verify + steam user + isolation) |
 | **1b** | Session ACL narrow (**no** watchdog) + EndSession restore; wipe Steam profile; **recreate** `nextGPU` / `nextGPU-steam` / NextGPU-Admin | **Partial** — `endSession.ps1` recreates rental + Admin + steam user (hooks wipe userdata / clear AppID); session ACL narrow still to tighten |
 | **1c** | Create `nextGPU-steam`; ACL grant that user + **hard-restrict `nextGPU`** on Steam/library; **block `nextGPU-steam` from other users’ folders** (ACL, password-agnostic); Service starts Steam as `nextGPU-steam`; stop default elevate of `steam.exe` | **Partial** — Sunshine `launchGame.ps1` starts `steam.exe` as **nextGPU-steam** (not Admin); Service CreateProcessAsUser-as-steam-user still preferred end-state; library ACL via Security 2.2 |
-| **1c+** | Deny interactive/RDP for NextGPU-Admin | **Retired** (clear/recovery only) |
-| **1d** | IFEO (HKLM) → Launcher → Service for Admin games; allowlist = game exe; recursion-safe elevate | **To build** |
+| **1c+** | Deny interactive/RDP for NextGPU-Admin | **Done** — `Set-NextGpuDenyInteractiveLogon.ps1 -Apply` (+ Clear/rollback) |
+| **1d** | IFEO (HKLM) → Launcher → Service for Admin games; allowlist = game exe; recursion-safe elevate | **Partial** — UI/script sync IFEO from `resolved-appids` `@ADMIN` (`Sync-NextGpuGameIfeoFromAllowlist.ps1` / Security 2.7); Launcher already normalizes IFEO args; **recursion-safe Admin spawn still to finish** |
 | **1e / P1** | Minimize `@ADMIN` games; Play-time RX binaries where possible; Steam feature lockdown (Non-Steam / browse) | Planned |
 | **2a** | **MI for non-Steam launchers** + AppLocker MI + WDAC Option 13 + services (gold image) | **First App Control step** |
 | **2b** | AppLocker for `nextGPU`: deny **execute** from Downloads/Desktop/Temp (etc.); **keep download/write** to user paths | Planned |
@@ -403,4 +408,4 @@ Optional later: dedicated `docs/PRIV-ESC-CHECKLIST.md` mirroring A1–A12 with o
 
 ## 10. One-paragraph summary
 
-**Locked Steam flow:** create local non-admin **`nextGPU-steam`**; **NextGPU Service** runs Steam **as that user** in the interactive session; **ACL is set for `nextGPU-steam`** on Steam client + approved libraries (**required so Steam can Update** without Admin); account **`nextGPU` is hard-restricted** on those paths and must not run or write Steam/library; **`nextGPU-steam` is blocked from other users’ folders** (e.g. `C:\Users\nextGPU`) via ACL **regardless of whether peer accounts have a password**. **NextGPU-Admin** is for Service elevate (interactive/RDP deny **retired**); **NextGPU-Authority** is preferred for ops RDP. Play/Update use `nextGPU-steam` Write (no Steam-as-Admin). Games that need Admin go **IFEO → NextGPU.Launcher → pipe `NextGPUControl` → Service**. Launch Options are not trusted. Session control is **one AppID + session ACL** without a process watchdog; **pre-session verify must pass before enter session** (ops/session gate — fail blocks admit; not WDAC hash-primary). **Managed Installer** first for **non-Steam** launchers only (Garena, HoYoPlay, LevelUp, Epic) + WDAC Option 13 on the gold image; Steam is never MI. AppLocker may block `nextGPU` **running** files from user paths while **still allowing download/save** there; **P1** also **restricts LOLBins for `nextGPU`** and sets **PowerShell CLM for `nextGPU` only** (Admin/SYSTEM stay Full Language); WDAC later adds publisher/path (UMCI). EndSession recreates `nextGPU` / `nextGPU-steam` / NextGPU-Admin and wipes Steam profile/userdata; Workshop/mods are out of policy; secrets stay Admin/SYSTEM-only. **Steam/library design residual ≈ RCE/in-process** when §7.1 holds — **not** renter library plant — but **priv-esc checklist A1–A12 is only partially covered**; **P0** is Sunshine (A9), service-folder ACL (A12), UAC off for users (A10), per-host Admin/LAPS (C2), plus pipe/IFEO discipline (A8). We **reject** running Steam as `nextGPU`, hash-per-game, Verify-then-hash, MI-Steam, and steamcmd-owner as default update. **Interim hosts** may still elevate `steam.exe -applaunch` as NextGPU-Admin until this flow ships.
+**Locked Steam flow:** create local non-admin **`nextGPU-steam`**; **NextGPU Service** runs Steam **as that user** in the interactive session; **ACL is set for `nextGPU-steam`** on Steam client + approved libraries (**required so Steam can Update** without Admin); account **`nextGPU` is hard-restricted** on those paths and must not run or write Steam/library; **`nextGPU-steam` is blocked from other users’ folders** (e.g. `C:\Users\nextGPU`) via ACL **regardless of whether peer accounts have a password**. **NextGPU-Admin** is for Service elevate (**interactive/RDP deny LOCKED** via secedit Apply); **NextGPU-Authority** is required for ops RDP. Play/Update use `nextGPU-steam` Write (no Steam-as-Admin). Games that need Admin go **IFEO → NextGPU.Launcher → pipe `NextGPUControl` → Service**. Launch Options are not trusted. Session control is **one AppID + session ACL** without a process watchdog; **pre-session verify must pass before enter session** (ops/session gate — fail blocks admit; not WDAC hash-primary). **Managed Installer** first for **non-Steam** launchers only (Garena, HoYoPlay, LevelUp, Epic) + WDAC Option 13 on the gold image; Steam is never MI. AppLocker may block `nextGPU` **running** files from user paths while **still allowing download/save** there; **P1** also **restricts LOLBins for `nextGPU`** and sets **PowerShell CLM for `nextGPU` only** (Admin/SYSTEM stay Full Language); WDAC later adds publisher/path (UMCI). EndSession recreates `nextGPU` / `nextGPU-steam` / NextGPU-Admin and wipes Steam profile/userdata; Workshop/mods are out of policy; secrets stay Admin/SYSTEM-only. **Steam/library design residual ≈ RCE/in-process** when §7.1 holds — **not** renter library plant — but **priv-esc checklist A1–A12 is only partially covered**; **P0** is Sunshine (A9), service-folder ACL (A12), UAC off for users (A10), per-host Admin/LAPS (C2), plus pipe/IFEO discipline (A8). We **reject** running Steam as `nextGPU`, hash-per-game, Verify-then-hash, MI-Steam, and steamcmd-owner as default update. **Interim hosts** may still elevate `steam.exe -applaunch` as NextGPU-Admin until this flow ships.

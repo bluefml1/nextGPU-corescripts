@@ -37,7 +37,20 @@ public sealed class ElevatedLauncher
     {
         try
         {
-            return LaunchElevatedCore(app);
+            string? adminPassword = _credentialService.ReadAdminPassword();
+            if (string.IsNullOrEmpty(adminPassword))
+                return new LaunchResult { Ok = false, Error = "Failed to read admincred.dat (DPAPI unprotect failed)" };
+
+            // Clear NextGPU IFEO Debugger while Admin CreateProcessWithLogonW runs,
+            // otherwise Debugger → --play-elevated → elevate loops on the same EXE.
+            using IfeoDebuggerSuspend? ifeoSuspend = IfeoDebuggerSuspend.TrySuspend(_log, app.Exe);
+
+            return LaunchViaSessionBroker(
+                app,
+                logonUserName: _credentialService.AdminUsername,
+                logonPassword: adminPassword,
+                launcherAsAdmin: true,
+                modeLabel: "CreateProcessWithLogonW-broker-admin");
         }
         catch (Exception ex)
         {
@@ -46,8 +59,53 @@ public sealed class ElevatedLauncher
         }
     }
 
-    private LaunchResult LaunchElevatedCore(ResolvedApp app)
+    /// <summary>
+    /// Start target (typically steam.exe) as nextGPU-steam into the rental session
+    /// via the same in-session Launcher broker used for Admin elevate.
+    /// </summary>
+    public LaunchResult LaunchAsSteamUser(ResolvedApp app)
     {
+        try
+        {
+            SteamUserCredential? steam = _credentialService.ReadSteamUserCredential();
+            if (steam == null)
+            {
+                return new LaunchResult
+                {
+                    Ok = false,
+                    Error = "Failed to read steam-user.cred (run Install-NextGpuSteamUser.ps1)"
+                };
+            }
+
+            return LaunchViaSessionBroker(
+                app,
+                logonUserName: steam.UserName,
+                logonPassword: steam.Password,
+                launcherAsAdmin: false,
+                modeLabel: "CreateProcessWithLogonW-broker-steam-user");
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Unhandled exception in LaunchAsSteamUser for {Exe}", app.Exe);
+            return new LaunchResult { Ok = false, Error = $"Unhandled: {ex.Message}" };
+        }
+    }
+
+    private LaunchResult LaunchViaSessionBroker(
+        ResolvedApp app,
+        string logonUserName,
+        string logonPassword,
+        bool launcherAsAdmin,
+        string modeLabel)
+    {
+        if (LaunchPathUtil.IsRenterPath(app.Exe) ||
+            LaunchPathUtil.IsRenterPath(app.WorkingDir) ||
+            LaunchPathUtil.ContainsRenterPathReference(app.Args))
+        {
+            _log.LogWarning("Blocked {Mode} for renter path: exe={Exe} cwd={Cwd}", modeLabel, app.Exe, app.WorkingDir);
+            return new LaunchResult { Ok = false, Error = "renter user path is not allowed" };
+        }
+
         if (!WaitForStreamingUserSession(
                 out uint resolvedSessionId,
                 out uint sessionState,
@@ -66,18 +124,12 @@ public sealed class ElevatedLauncher
 
         string stateName = LaunchInterop.FormatWtsState(sessionState);
         _log.LogInformation(
-            "SessionId = {SessionId}; State = {State}; Username = {Username}; AdminAccount = {AdminAccount}; Mode = CreateProcessWithLogonW-broker",
+            "SessionId = {SessionId}; State = {State}; StreamingUser = {StreamingUser}; LogonUser = {LogonUser}; Mode = {Mode}",
             resolvedSessionId,
             stateName,
             LaunchInterop.StreamingUserName,
-            _credentialService.AdminUsername);
-
-        string? adminPassword = _credentialService.ReadAdminPassword();
-        if (string.IsNullOrEmpty(adminPassword))
-        {
-            LaunchInterop.FreeToken(ref hUserToken);
-            return new LaunchResult { Ok = false, Error = "Failed to read admincred.dat (DPAPI unprotect failed)" };
-        }
+            logonUserName,
+            modeLabel);
 
         string? launcherPath = ResolveLauncherPath();
         if (launcherPath == null)
@@ -130,10 +182,11 @@ public sealed class ElevatedLauncher
                 }
             }
 
-            string launcherCmd = BuildLauncherCommandLine(launcherPath, launchExe, app.Args, resolvedWorkDir);
+            string launcherCmd = BuildLauncherCommandLine(
+                launcherPath, launchExe, app.Args, resolvedWorkDir, launcherAsAdmin, logonUserName);
             _log.LogInformation("Broker (session-user) launcher: {Cmd}", launcherCmd);
-            _log.LogDebug("Game exe: {Exe}", launchExe);
-            _log.LogDebug("Game working dir: {Dir}", resolvedWorkDir ?? "(none)");
+            _log.LogDebug("Target exe: {Exe}", launchExe);
+            _log.LogDebug("Target working dir: {Dir}", resolvedWorkDir ?? "(none)");
 
             var sa = new LaunchInterop.SECURITY_ATTRIBUTES
             {
@@ -149,7 +202,6 @@ public sealed class ElevatedLauncher
 
             if (!LaunchInterop.CreatePipe(out stdinRead, out stdinWrite, ref sa, 0))
                 return new LaunchResult { Ok = false, Error = $"CreatePipe(stdin) failed: {Marshal.GetLastWin32Error()}" };
-            // Child inherits stdin READ; parent keeps WRITE (must not be inherited).
             if (!LaunchInterop.SetHandleInformation(stdinWrite, LaunchInterop.HANDLE_FLAG_INHERIT, 0))
                 return new LaunchResult { Ok = false, Error = $"SetHandleInformation(stdinWrite) failed: {Marshal.GetLastWin32Error()}" };
 
@@ -166,6 +218,33 @@ public sealed class ElevatedLauncher
                 hStdError = stdoutWrite
             };
 
+            string bundleCacheDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "nextGPU",
+                "bundle-cache");
+            try
+            {
+                var dirInfo = Directory.CreateDirectory(bundleCacheDir);
+                // nextGPU is recreated with a new SID on EndSession, so grant BUILTIN\Users
+                // Modify on bundle-cache (not a per-SID ACE) so single-file extraction never breaks.
+                var acl = dirInfo.GetAccessControl();
+                var usersSid = new System.Security.Principal.SecurityIdentifier(
+                    System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+                acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                    usersSid,
+                    System.Security.AccessControl.FileSystemRights.Modify,
+                    System.Security.AccessControl.InheritanceFlags.ContainerInherit |
+                    System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                    System.Security.AccessControl.PropagationFlags.None,
+                    System.Security.AccessControl.AccessControlType.Allow));
+                dirInfo.SetAccessControl(acl);
+                Environment.SetEnvironmentVariable("DOTNET_BUNDLE_EXTRACT_BASE_DIR", bundleCacheDir);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Failed to prepare DOTNET_BUNDLE_EXTRACT_BASE_DIR at {Dir}", bundleCacheDir);
+            }
+
             bool ok = LaunchInterop.CreateProcessAsUserW(
                 hUserToken,
                 null,
@@ -179,7 +258,6 @@ public sealed class ElevatedLauncher
                 ref si,
                 out pi);
 
-            // Parent no longer needs child ends of pipes.
             LaunchInterop.CloseHandle(stdoutWrite);
             stdoutWrite = IntPtr.Zero;
             LaunchInterop.CloseHandle(stdinRead);
@@ -204,8 +282,7 @@ public sealed class ElevatedLauncher
                 actualSessionId,
                 LaunchInterop.FormatProcessDiagnostics(pi.hProcess, launcherPid));
 
-            // Deliver Admin password on stdin; launcher reads one line then elevates.
-            byte[] pwdBytes = Encoding.UTF8.GetBytes(adminPassword + "\n");
+            byte[] pwdBytes = Encoding.UTF8.GetBytes(logonPassword + "\n");
             if (!WriteFileAll(stdinWrite, pwdBytes))
             {
                 int err = Marshal.GetLastWin32Error();
@@ -263,24 +340,24 @@ public sealed class ElevatedLauncher
             }
 
             _log.LogInformation(
-                "Elevated broker ok. LauncherPid={LauncherPid}; GamePid={GamePid}; GameDiag={GameDiag}; TargetSessionId={SessionId}; AdminAccount={Admin}",
+                "Logon broker ok. LauncherPid={LauncherPid}; ChildPid={ChildPid}; ChildDiag={ChildDiag}; TargetSessionId={SessionId}; LogonUser={User}",
                 launcherPid,
                 gamePid,
                 gameDiag,
                 resolvedSessionId,
-                _credentialService.AdminUsername);
+                logonUserName);
 
             return new LaunchResult { Ok = true, Pid = gamePid };
         }
         finally
         {
-            if (!string.IsNullOrEmpty(adminPassword))
+            if (!string.IsNullOrEmpty(logonPassword))
             {
                 unsafe
                 {
-                    fixed (char* p = adminPassword)
+                    fixed (char* p = logonPassword)
                     {
-                        for (int i = 0; i < adminPassword.Length; i++)
+                        for (int i = 0; i < logonPassword.Length; i++)
                             p[i] = '\0';
                     }
                 }
@@ -334,11 +411,20 @@ public sealed class ElevatedLauncher
         string launcherPath,
         string gameExe,
         string gameArgs,
-        string? cwd)
+        string? cwd,
+        bool asAdmin,
+        string logonUserName)
     {
         var sb = new StringBuilder();
         sb.Append('"').Append(launcherPath).Append('"');
-        sb.Append(" --as-admin");
+        if (asAdmin)
+        {
+            sb.Append(" --as-admin");
+        }
+        else
+        {
+            sb.Append(" --as-user \"").Append(logonUserName).Append('"');
+        }
         if (!string.IsNullOrEmpty(cwd))
         {
             sb.Append(" --cwd \"").Append(cwd).Append('"');

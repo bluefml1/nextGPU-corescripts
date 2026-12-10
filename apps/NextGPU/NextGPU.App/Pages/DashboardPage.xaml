@@ -15,7 +15,7 @@
                                    TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12"/>
                         <TextBlock x:Name="BlockBanner" Foreground="{StaticResource ErrBrush}"
                                    TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed"
-                                   Text="Rental user BLOCKED — shells/scripts and C: create locked; Playnite/games still allowed (Host → Block User)."/>
+                                   Text="Rental user BLOCKED — shells/scripts and C: create locked; Playnite/games still allowed (Security → Block Renter Surface)."/>
                     </StackPanel>
                     <Button Grid.Column="1" Content="Refresh now" Style="{StaticResource PrimaryButton}"
                             Click="Refresh_Click"/>

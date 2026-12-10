@@ -99,6 +99,8 @@ $required = @(
     @('scripts\runtime\Start-UserStorage-InSession.ps1', 'User S3 Sunshine session hook'),
     @('scripts\runtime\Invoke-NextGpuSunshineSecurityHooks.ps1', 'Sunshine start/end security hooks'),
     @('scripts\runtime\Start-NextGpuSteamClient.ps1', 'Start Steam as nextGPU-steam'),
+    @('scripts\runtime\Register-NextGpuGameIfeo.ps1', 'Per-EXE IFEO Debugger register/clear'),
+    @('scripts\runtime\Sync-NextGpuGameIfeoFromAllowlist.ps1', 'IFEO sync from Sunshine @ADMIN allowlist'),
     @('scripts\runtime\Invoke-UserStorageMountFromAdmin.ps1', 'User S3 admin mount trigger'),
     @('scripts\runtime\Troubleshoot-UserStorage.ps1', 'User S3 troubleshoot'),
     @('assets\nextgputobu.jpeg', 'Wallpaper asset')

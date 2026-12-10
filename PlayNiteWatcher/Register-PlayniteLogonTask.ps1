@@ -2,16 +2,14 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Register nextGPU-PlayniteLogon — starts Playnite elevated as NextGPU-Admin at user logon.
+    Register nextGPU-PlayniteLogon — starts Playnite as nextGPU-steam at user logon.
 .DESCRIPTION
-    AtLogOn task runs as Limited nextGPU and calls NextGPU.Launcher.exe --play-elevated
-    (WinExe, no console), which asks
-    NextGPUService for op=launch-elevated → Playnite.DesktopApp.exe --startdesktop
-    --hidesplashscreen as NextGPU-Admin. Also upserts
-    %ProgramData%\nextGPU\elevated-helpers.json (admin ACL) so the service allowlist
-    policy accepts that Playnite Desktop elevate after F-01 hardening.
-    Playnite folder stays data-volume Users RX (no nextGPU write ACL); Admin owns
-    games.db / CEF writes.
+    AtLogOn any interactive user (same as corre): principal BUILTIN\Users (Limited).
+    Calls NextGPU.Launcher.exe --play-as-steam-user → NextGPUService launch-as-steam-user →
+    Playnite.DesktopApp.exe --startdesktop --hidesplashscreen as nextGPU-steam.
+    Also upserts elevated-helpers.json so pipe allowlist accepts Playnite Desktop
+    after F-01 hardening (runAsAdmin=$false — steam-user identity).
+    launchGame.ps1 still skips unless nextGPU is Active.
 .EXAMPLE
     .\Register-PlayniteLogonTask.ps1
     .\Register-PlayniteLogonTask.ps1 -PlayniteInstallDir "D:\Playnite"
@@ -64,9 +62,14 @@ if (-not (Test-Path -LiteralPath $launcherExe)) {
     throw "NextGPU.Launcher.exe not found: $launcherExe (install NextGPU Launcher, then re-register this task)"
 }
 
-# Do not pass --wait: Playnite stays open for the session; task must exit after elevate request.
+# Grant nextGPU-steam Modify on Playnite so non-Admin UI can write library/config.
+if (Get-Command Grant-PlayniteSteamUserAcl -ErrorAction SilentlyContinue) {
+    $null = Grant-PlayniteSteamUserAcl -InstallDir $installDir
+}
+
+# Do not pass --wait: Playnite stays open for the session; task must exit after launch request.
 $elevateArgs = @(
-    '--play-elevated'
+    '--play-as-steam-user'
     '--exe'
     ('"{0}"' -f $playniteExe)
     '--cwd'
@@ -81,8 +84,9 @@ if ($existing) {
 }
 
 $action = New-ScheduledTaskAction -Execute $launcherExe -Argument $elevateArgs -WorkingDirectory $installDir
+# corre-style: AtLogOn any user + BUILTIN\Users (recreate-safe; survives nextGPU SID change).
 $trigger = New-ScheduledTaskTrigger -AtLogOn
-$principal = Get-NextGpuLogonTaskPrincipal -RunLevel Limited
+$principal = Get-NextGpuLogonTaskPrincipal -RunLevel Limited -AnyInteractiveUser
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden
 
 try {
@@ -106,8 +110,8 @@ catch {
 
 Enable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null
 
-# Upsert admin-owned elevated-helpers.json so nextGPU pipe clients can elevate Playnite
-# Desktop after F-01 hardening (Exe must match allowlist or this helper list).
+# Upsert admin-owned elevated-helpers.json so nextGPU pipe clients can launch Playnite
+# Desktop via launch-as-steam-user after F-01 hardening.
 $helpersDir = Join-Path $env:ProgramData 'nextGPU'
 $helpersPath = Join-Path $helpersDir 'elevated-helpers.json'
 $playniteArgs = '--startdesktop --hidesplashscreen'
@@ -115,7 +119,7 @@ $playniteHelper = [ordered]@{
     exe        = $playniteExe
     args       = $playniteArgs
     workingDir = $installDir
-    runAsAdmin = $true
+    runAsAdmin = $false
 }
 $helpers = New-Object System.Collections.Generic.List[object]
 if (Test-Path -LiteralPath $helpersPath) {
@@ -156,8 +160,9 @@ $helperSec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule
 [System.IO.File]::SetAccessControl($helpersPath, $helperSec)
 
 Write-Host "[*] Registered scheduled task: $TaskName"
-Write-Host "    Elevate: $launcherExe --play-elevated"
+Write-Host "    Launch: $launcherExe --play-as-steam-user"
 Write-Host "    Target: $playniteExe $playniteArgs"
-Write-Host "    Helper allowlist: $helpersPath (admin-owned)"
-Write-Host "    Principal: BUILTIN\Users (Limited) → pipe launch-elevated → NextGPU-Admin"
-Write-Host "    Requires: NextGPUService running + NextGPU-Admin credential at logon."
+Write-Host "    Helper allowlist: $helpersPath (admin-owned, runAsAdmin=false)"
+Write-Host "    Trigger: AtLogOn any | Principal: BUILTIN\Users (Limited) → pipe launch-as-steam-user → nextGPU-steam"
+Write-Host "    Requires: NextGPUService running + steam-user.cred + Playnite ACL for nextGPU-steam."
+Write-Host "    Note: recreate-safe (same as corre); launchGame.ps1 still skips unless nextGPU is Active."
