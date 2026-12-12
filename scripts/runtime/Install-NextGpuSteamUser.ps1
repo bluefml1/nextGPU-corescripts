@@ -15,8 +15,11 @@ if ($StatusOnly) {
     if ($u) { Write-Host "PASS: $UserName exists" } else { Write-Host "FAIL: $UserName missing" }
     exit 0
 }
+. (Join-Path $PSScriptRoot 'Steam-LibraryAcl.ps1')
+
 if ($u) {
-    Write-Host "$UserName already exists."
+    $null = Ensure-NextGpuSteamAclGroup -SteamUser $UserName
+    Write-Host "$UserName already exists. Membership in $(Get-NextGpuSteamAclGroupName) is current."
     exit 0
 }
 
@@ -40,4 +43,5 @@ $prot = [System.Security.Cryptography.ProtectedData]::Protect(
 # Not in Administrators
 try { Remove-LocalGroupMember -Group 'Administrators' -Member $UserName -ErrorAction SilentlyContinue } catch { }
 try { Remove-LocalGroupMember -Group 'NextGPURestricted' -Member $UserName -ErrorAction SilentlyContinue } catch { }
-Write-Host "Created $UserName (password not printed; service uses token, not this password for Steam UI)."
+$null = Ensure-NextGpuSteamAclGroup -SteamUser $UserName
+Write-Host "Created $UserName and added it to $(Get-NextGpuSteamAclGroupName) (password not printed; service uses token, not this password for Steam UI)."

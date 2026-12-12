@@ -518,7 +518,33 @@ foreach ($user in $pendingUsers) {
         try { Remove-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue } catch { }
         try { Remove-LocalGroupMember -Group 'NextGPURestricted' -Member $user -ErrorAction SilentlyContinue } catch { }
         try { Add-LocalGroupMember -Group 'Users' -Member $user -ErrorAction SilentlyContinue } catch { }
-        Write-RecoverLog "nextGPU-steam left in Users only (not NextGPURestricted)."
+        try {
+            $aclLib = Join-Path $PSScriptRoot 'Steam-LibraryAcl.ps1'
+            if (Test-Path -LiteralPath $aclLib) {
+                . $aclLib
+                $null = Ensure-NextGpuSteamAclGroup -SteamUser $user
+                Write-RecoverLog "Ensured '$user' membership in NextGPUSteam."
+                $install = Get-SteamInstallPath
+                if ($install -and -not (Test-NextGpuSteamGroupAclPresent -Path $install)) {
+                    $grant = Join-Path $PSScriptRoot 'Grant-SteamLibrarySteamUserAcl.ps1'
+                    if (Test-Path -LiteralPath $grant) {
+                        $psGrant = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                        $gp = Start-Process -FilePath $psGrant -ArgumentList "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$grant`" -IncludeAdmin -SteamUser `"$user`"" -Wait -PassThru -WindowStyle Hidden
+                        $grantCode = 0
+                        if ($null -ne $gp -and $null -ne $gp.ExitCode) { $grantCode = [int]$gp.ExitCode }
+                        Write-RecoverLog "Applied Steam library ACL for NextGPUSteam (exit=$grantCode)"
+                    }
+                }
+                else {
+                    Write-RecoverLog "Steam library ACL already bound to NextGPUSteam."
+                }
+            }
+        }
+        catch {
+            Write-RecoverLog "WARN: NextGPUSteam membership or ACL: $($_.Exception.Message)"
+            $allOk = $false
+        }
+        Write-RecoverLog "nextGPU-steam left in Users and NextGPUSteam (not NextGPURestricted)."
     }
     else {
         if (-not (Ensure-RentalUser -User $user)) {

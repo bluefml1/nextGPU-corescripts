@@ -1218,6 +1218,10 @@ try {
         if (-not $aclOk) {
             Write-SetupLog "Playnite ACL reset failed or skipped (requires elevated setup)." "WARN"
         }
+        $steamAclOk = Grant-PlayniteSteamUserAcl -InstallDir $playniteDir -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
+        if (-not $steamAclOk) {
+            Write-SetupLog "Playnite nextGPU-steam ACL grant failed or skipped (ensure nextGPU-steam exists and setup is elevated)." "WARN"
+        }
 
         Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Write disk-scan Steam/Epic plugin config"
         $step++
@@ -1350,6 +1354,10 @@ try {
         $aclOk = Reset-PlayniteToVolumeRentalAcl -InstallDir $playniteDir -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
         if (-not $aclOk) {
             Write-SetupLog "Playnite ACL reset failed or skipped (requires elevated setup)." "WARN"
+        }
+        $steamAclOk = Grant-PlayniteSteamUserAcl -InstallDir $playniteDir -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
+        if (-not $steamAclOk) {
+            Write-SetupLog "Playnite nextGPU-steam ACL grant failed or skipped (ensure nextGPU-steam exists and setup is elevated)." "WARN"
         }
 
         Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Write disk-scan Steam/Epic plugin config"

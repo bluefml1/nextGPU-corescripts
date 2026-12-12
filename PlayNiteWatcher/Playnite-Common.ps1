@@ -835,16 +835,35 @@ function Grant-PlayniteSteamUserAcl {
         return $false
     }
 
-    Write-PlayniteRentalAccessLog ("Granting {0}:(OI)(CI)(M) on {1}" -f $SteamUser, $normalized) 'INFO' $LogAction
+    $aclGroup = 'NextGPUSteam'
+    if (-not (Get-LocalGroup -Name $aclGroup -ErrorAction SilentlyContinue)) {
+        New-LocalGroup -Name $aclGroup -Description 'Stable ACL principal for nextGPU-steam across account recreation' | Out-Null
+    }
+    $alreadyMember = $false
+    foreach ($member in @(Get-LocalGroupMember -Group $aclGroup -ErrorAction SilentlyContinue)) {
+        if ($member.Name -match "(^|\\)$([regex]::Escape($SteamUser))$") { $alreadyMember = $true; break }
+    }
+    if (-not $alreadyMember) {
+        Add-LocalGroupMember -Group $aclGroup -Member $SteamUser -ErrorAction Stop
+    }
+
+    Write-PlayniteRentalAccessLog ("Granting {0}:(OI)(CI)(M) and Users:(OI)(CI)(RX) on {1} (removing NextGPURestricted full deny)" -f $aclGroup, $normalized) 'INFO' $LogAction
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        # Remove prior ACE then grant Modify (idempotent).
-        & icacls.exe $normalized /remove $SteamUser /T /C /Q 2>&1 | Out-Null
-        $grantSpec = '{0}:(OI)(CI)(M)' -f $SteamUser
+        # Replace any full (N) deny on NextGPURestricted with an explicit Write/Delete deny so
+        # nextGPU can still pass the launcher File.Exists check while remaining blocked from
+        # modifying or deleting anything in the Playnite folder.
+        & icacls.exe $normalized /remove:d NextGPURestricted /T /C /Q 2>&1 | Out-Null
+        & icacls.exe $normalized /grant 'BUILTIN\Users:(OI)(CI)(RX)' /T /C /Q 2>&1 | Out-Null
+        & icacls.exe $normalized /deny 'NextGPURestricted:(OI)(CI)(W,DE,DC)' /T /C /Q 2>&1 | Out-Null
+
+        # Remove prior ACE then grant Modify to the stable group (idempotent).
+        & icacls.exe $normalized /remove $aclGroup /T /C /Q 2>&1 | Out-Null
+        $grantSpec = '{0}:(OI)(CI)(M)' -f $aclGroup
         & icacls.exe $normalized /grant $grantSpec /T /C /Q 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            Write-PlayniteRentalAccessLog "icacls grant for $SteamUser reported errors on $normalized." 'WARN' $LogAction
+            Write-PlayniteRentalAccessLog "icacls grant for $aclGroup reported errors on $normalized." 'WARN' $LogAction
             return $false
         }
     }
@@ -852,7 +871,7 @@ function Grant-PlayniteSteamUserAcl {
         $ErrorActionPreference = $prevEap
     }
 
-    Write-PlayniteRentalAccessLog "Playnite ACL: $SteamUser Modify granted (Users RX unchanged)." 'INFO' $LogAction
+    Write-PlayniteRentalAccessLog "Playnite ACL: $aclGroup Modify + Users RX granted; NextGPURestricted denied Write/Delete. $SteamUser is a member of $aclGroup." 'INFO' $LogAction
     return $true
 }
 

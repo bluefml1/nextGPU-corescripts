@@ -2,9 +2,10 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Grant nextGPU-steam Modify on approved Steam library dirs; deny NextGPURestricted (renter group)
-  write and non-system drives so ACLs survive nextGPU user recreation.
-  Also grants BUILTIN\Administrators Full on approved dirs when -IncludeAdmin.
+  Apply the previous NextGPU-Admin Steam library ACL to nextGPU-steam, and deny
+  NextGPURestricted (renter group) write and non-system drives so ACLs survive
+  nextGPU user recreation. Also grants BUILTIN\Administrators Full on approved
+  dirs when -IncludeAdmin.
 #>
 param(
     [string]$SteamUser = 'nextGPU-steam',
@@ -19,6 +20,9 @@ param(
 if (-not (Get-LocalUser -Name $SteamUser -ErrorAction SilentlyContinue)) {
     throw "User $SteamUser missing. Run Install-NextGpuSteamUser.ps1 first."
 }
+
+$steamAclGroup = Ensure-NextGpuSteamAclGroup -SteamUser $SteamUser
+Write-Host "Steam ACL principal is group $steamAclGroup (member $SteamUser). Group SID stays valid after $SteamUser is recreated."
 
 # Ensure renter group exists and contains $Renter so DENY ACEs survive user delete/recreate (new SID).
 if (-not (Get-LocalGroup -Name $RenterGroup -ErrorAction SilentlyContinue)) {
@@ -35,28 +39,20 @@ if (Get-LocalUser -Name $Renter -ErrorAction SilentlyContinue) {
 $roots = @(Resolve-SteamLibraryRoots)
 if ($roots.Count -eq 0) { throw 'No Steam library roots found.' }
 
-foreach ($root in $roots) {
-    $steamApps = Join-Path $root 'steamapps'
-    $common = Join-Path $steamApps 'common'
-    $games = @(Get-SteamApprovedGameDirs -LibraryRoot $root)
-    Write-Host "Library $root ($($games.Count) game dirs)"
+$steamInstall = Get-SteamInstallPath
+if ($steamInstall) {
+    if (-not (Grant-SteamClientSteamUserAcl -SteamInstallPath $steamInstall -SteamUser $SteamUser)) {
+        Write-Host "WARN: Steam client ACL for $SteamUser did not fully apply on $steamInstall"
+    }
+}
+else {
+    Write-Host 'WARN: Steam install path not found; skipping Steam client ACL.'
+}
 
-    if (Test-Path $common) {
-        & icacls $common /deny "${SteamUser}:(AD)" /deny "${SteamUser}:(WD)" | Out-Host
-        & icacls $common /deny "${RenterGroup}:(OI)(CI)(W,M,D,DC)" | Out-Host
-    }
-    foreach ($g in $games) {
-        & icacls $g /grant:r "${SteamUser}:(OI)(CI)M" | Out-Host
-        & icacls $g /deny "${RenterGroup}:(OI)(CI)(W,M,D)" | Out-Host
-        if ($IncludeAdmin) {
-            & icacls $g /grant:r "*S-1-5-32-544:(OI)(CI)F" | Out-Host
-        }
-    }
-    foreach ($sub in @('downloading', 'temp', 'workshop')) {
-        $p = Join-Path $steamApps $sub
-        if (Test-Path $p) {
-            & icacls $p /grant:r "${SteamUser}:(OI)(CI)M" | Out-Host
-        }
+foreach ($root in $roots) {
+    Write-Host "Library $root"
+    if (-not (Grant-SteamLibrarySteamUserAcl -LibraryRoot $root -SteamUser $SteamUser -RenterGroup $RenterGroup -IncludeAdmin:$IncludeAdmin)) {
+        Write-Host "WARN: Steam library ACL for $SteamUser did not fully apply on $root"
     }
 }
 

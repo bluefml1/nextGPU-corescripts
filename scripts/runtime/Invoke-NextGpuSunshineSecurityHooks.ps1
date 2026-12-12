@@ -182,6 +182,76 @@ function Reset-NextGpuSteamUser {
         return $false
     }
     Write-HookLog "Recreated $UserName via Install-NextGpuSteamUser.ps1"
+
+    # ACL is granted to NextGPUSteam. The group SID stays the same after recreation.
+    # Add the new account back to the group so it receives those rights at the next logon.
+    try {
+        . (Join-Path $runtime 'Steam-LibraryAcl.ps1')
+        $aclGroup = Ensure-NextGpuSteamAclGroup -SteamUser $UserName
+        Write-HookLog "Ensured $UserName membership in $aclGroup"
+    }
+    catch {
+        Write-HookLog ("WARN ensure $UserName group membership: {0}" -f $_.Exception.Message)
+        $aclGroup = 'NextGPUSteam'
+    }
+
+    $install = $null
+    try { $install = Get-SteamInstallPath } catch { }
+    $steamGroupAclReady = $false
+    if ($install -and (Get-Command Test-NextGpuSteamGroupAclPresent -ErrorAction SilentlyContinue)) {
+        $steamGroupAclReady = Test-NextGpuSteamGroupAclPresent -Path $install
+    }
+
+    if ($steamGroupAclReady) {
+        Write-HookLog "Steam library ACL already bound to $aclGroup; $UserName receives it through group membership"
+    }
+    else {
+        $steamAclCode = Invoke-RuntimeScript -RelativeName 'Grant-SteamLibrarySteamUserAcl.ps1' -ArgumentList @('-IncludeAdmin', '-SteamUser', $UserName)
+        Write-HookLog "Applied Steam library ACL for group $aclGroup (exit=$steamAclCode)"
+    }
+
+    try {
+        $repoRoot = Split-Path (Split-Path $runtime -Parent) -Parent
+        $playniteCommon = Join-Path $repoRoot 'PlayNiteWatcher\Playnite-Common.ps1'
+        if (Test-Path -LiteralPath $playniteCommon) {
+            . $playniteCommon
+            $playniteDir = $null
+            if (Get-Command Find-PlayniteInstallDirectory -ErrorAction SilentlyContinue) {
+                $playniteDir = Find-PlayniteInstallDirectory
+            }
+            if ([string]::IsNullOrWhiteSpace($playniteDir) -and (Test-Path -LiteralPath 'C:\Playnite\Playnite.DesktopApp.exe')) {
+                $playniteDir = 'C:\Playnite'
+            }
+            if (-not [string]::IsNullOrWhiteSpace($playniteDir) -and (Get-Command Grant-PlayniteSteamUserAcl -ErrorAction SilentlyContinue)) {
+                $playniteGroupAclReady = $false
+                if (Get-Command Test-NextGpuSteamGroupAclPresent -ErrorAction SilentlyContinue) {
+                    $playniteGroupAclReady = Test-NextGpuSteamGroupAclPresent -Path $playniteDir
+                }
+                if ($playniteGroupAclReady) {
+                    Write-HookLog "Playnite ACL already bound to $aclGroup on '$playniteDir'"
+                }
+                else {
+                    $aclOk = Grant-PlayniteSteamUserAcl -InstallDir $playniteDir -SteamUser $UserName
+                    Write-HookLog "Applied Playnite ACL for group $aclGroup on '$playniteDir' (ok=$aclOk)"
+                }
+            }
+        }
+    }
+    catch {
+        Write-HookLog ("WARN Playnite ACL for ${UserName}: {0}" -f $_.Exception.Message)
+    }
+
+    try {
+        $iso = Join-Path $runtime 'Set-NextGpuProfileIsolation.ps1'
+        if (Test-Path -LiteralPath $iso) {
+            $isoCode = Invoke-RuntimeScript -RelativeName 'Set-NextGpuProfileIsolation.ps1' -ArgumentList @('-SteamUser', $UserName)
+            Write-HookLog "Re-applied profile isolation for $UserName (exit=$isoCode)"
+        }
+    }
+    catch {
+        Write-HookLog ("WARN profile isolation for ${UserName}: {0}" -f $_.Exception.Message)
+    }
+
     return $true
 }
 

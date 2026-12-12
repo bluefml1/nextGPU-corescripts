@@ -375,7 +375,7 @@ public partial class SecurityPage : Page
             helpText: "Local non-admin Steam identity; password stored in steam-user.cred.");
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.2 Grant Steam library ACL & deny nextGPU on all disks",
             @"scripts\runtime\Grant-SteamLibrarySteamUserAcl.ps1", "-IncludeAdmin", keepConsoleOpen: true,
-            helpText: "Modify for nextGPU-steam on Steam library; deny nextGPU full access on all non-system disks, other user profiles, and custom C:\\ folders (keeps C:\\Users\\nextGPU and OS paths).");
+            helpText: "Same Steam library ACL previously used for NextGPU-Admin, applied to the NextGPUSteam group that nextGPU-steam belongs to: Modify on the Steam client and steamapps, Full Control on each game folder, deny create on common, deny write on libraryfolders.vdf. The group SID stays the same when nextGPU-steam is recreated. Also deny nextGPU full access on all non-system disks, other user profiles, and custom C:\\ folders (keeps C:\\Users\\nextGPU and OS paths).");
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.4 Start Steam as nextGPU-steam",
             @"scripts\runtime\Start-NextGpuSteamClient.ps1", "", keepConsoleOpen: true,
             helpText: "Uses the DPAPI steam-user secret. Does not elevate Steam.");

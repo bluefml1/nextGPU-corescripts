@@ -163,7 +163,9 @@ function Remove-PrincipalAces {
     param([string]$Path, [string[]]$Principals)
     if (-not (Test-Path -LiteralPath $Path)) { return }
     foreach ($prin in $Principals) {
-        if (-not (Get-LocalUser -Name $prin -ErrorAction SilentlyContinue)) { continue }
+        $isUser = [bool](Get-LocalUser -Name $prin -ErrorAction SilentlyContinue)
+        $isGroup = [bool](Get-LocalGroup -Name $prin -ErrorAction SilentlyContinue)
+        if (-not $isUser -and -not $isGroup) { continue }
         & icacls.exe $Path /remove:g $prin /T /C /Q 2>$null | Out-Null
         & icacls.exe $Path /remove:d $prin /T /C /Q 2>$null | Out-Null
     }
@@ -265,7 +267,7 @@ catch {
 }
 
 # ----- Tab 2: 2.3 profile isolation -----
-$isoUsers = @('nextGPU', 'nextGPU-steam')
+$isoUsers = @('nextGPU', 'nextGPU-steam', 'NextGPUSteam')
 foreach ($u in $isoUsers) {
     $prof = Join-Path $env:SystemDrive "Users\$u"
     if (Test-Path -LiteralPath $prof) {
@@ -277,7 +279,7 @@ foreach ($u in $isoUsers) {
 
 # ----- Tab 2: 2.2 Steam library ACL -----
 if (-not $SkipSteamAcl) {
-    $steamPrincipals = @('nextGPU', 'nextGPU-steam', 'NextGPU-Admin')
+    $steamPrincipals = @('nextGPU', 'nextGPU-steam', 'NextGPU-Admin', 'NextGPUSteam')
     $steamTargets = New-Object System.Collections.Generic.List[string]
     foreach ($L in @('C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'Z')) {
         foreach ($rel in @(
