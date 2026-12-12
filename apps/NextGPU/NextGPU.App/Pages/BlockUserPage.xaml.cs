@@ -49,7 +49,7 @@ public partial class BlockUserPage : Page
 
         var confirm = MessageBox.Show(
             "Apply the Playnite ACL?\n\n" +
-            "• nextGPU-steam gets Modify on the Playnite folder\n" +
+            "• NextGPUSteam gets Modify on the Playnite folder\n" +
             "• Users stay read and execute\n" +
             "• nextGPU stays blocked from writing or deleting there\n\n" +
             "nextGPU-steam must already exist. Continue?",

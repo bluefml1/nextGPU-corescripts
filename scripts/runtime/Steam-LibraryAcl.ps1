@@ -18,7 +18,7 @@ function Ensure-NextGpuSteamAclGroup {
 
     $group = Get-NextGpuSteamAclGroupName
     if (-not (Get-LocalGroup -Name $group -ErrorAction SilentlyContinue)) {
-        New-LocalGroup -Name $group -Description 'Stable ACL principal for nextGPU-steam across account recreation' | Out-Null
+        New-LocalGroup -Name $group -Description 'ACL group for nextGPU-steam' | Out-Null
     }
 
     if (-not [string]::IsNullOrWhiteSpace($SteamUser) -and (Get-LocalUser -Name $SteamUser -ErrorAction SilentlyContinue)) {

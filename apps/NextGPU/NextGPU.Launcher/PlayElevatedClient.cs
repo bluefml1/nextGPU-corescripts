@@ -35,14 +35,14 @@ internal static class PlayElevatedClient
         }
 
         exe = exe.Trim().Trim('"');
-        if (!File.Exists(exe))
-        {
-            WriteLog(activeLog, "ERROR", $"Executable not found: {exe}");
-            return 2;
-        }
 
         if (string.IsNullOrWhiteSpace(cwd))
             cwd = Path.GetDirectoryName(exe) ?? "";
+
+        // The caller may be unable to see a file that the launch account can read.
+        // File.Exists returns false in that case, so still forward the path to the service.
+        if (!File.Exists(exe))
+            WriteLog(activeLog, "WARN", $"Executable not visible to {Environment.UserName}: {exe}; forwarding to service");
 
         WriteLog(activeLog, "INFO",
             $"{(asSteamUser ? "Steam-user" : "Elevate")} request exe={exe} cwd={cwd} args={gameArgs} user={Environment.UserName}");

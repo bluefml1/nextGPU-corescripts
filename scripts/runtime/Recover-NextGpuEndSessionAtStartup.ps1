@@ -524,20 +524,6 @@ foreach ($user in $pendingUsers) {
                 . $aclLib
                 $null = Ensure-NextGpuSteamAclGroup -SteamUser $user
                 Write-RecoverLog "Ensured '$user' membership in NextGPUSteam."
-                $install = Get-SteamInstallPath
-                if ($install -and -not (Test-NextGpuSteamGroupAclPresent -Path $install)) {
-                    $grant = Join-Path $PSScriptRoot 'Grant-SteamLibrarySteamUserAcl.ps1'
-                    if (Test-Path -LiteralPath $grant) {
-                        $psGrant = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                        $gp = Start-Process -FilePath $psGrant -ArgumentList "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$grant`" -IncludeAdmin -SteamUser `"$user`"" -Wait -PassThru -WindowStyle Hidden
-                        $grantCode = 0
-                        if ($null -ne $gp -and $null -ne $gp.ExitCode) { $grantCode = [int]$gp.ExitCode }
-                        Write-RecoverLog "Applied Steam library ACL for NextGPUSteam (exit=$grantCode)"
-                    }
-                }
-                else {
-                    Write-RecoverLog "Steam library ACL already bound to NextGPUSteam."
-                }
             }
         }
         catch {

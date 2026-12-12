@@ -12,7 +12,10 @@ param(
     [string]$Renter = 'nextGPU',
     [string]$RenterGroup = 'NextGPURestricted',
     [string]$AdminUser = 'NextGPU-Admin',
-    [switch]$IncludeAdmin
+    [switch]$IncludeAdmin,
+    # Operator re-apply after a new Steam game is installed. Grants the current
+    # library folders to NextGPUSteam and leaves the 2.2 disk deny unchanged.
+    [switch]$UpdateNewGames
 )
 
 . (Join-Path $PSScriptRoot 'Steam-LibraryAcl.ps1')
@@ -26,7 +29,7 @@ Write-Host "Steam ACL principal is group $steamAclGroup (member $SteamUser). Gro
 
 # Ensure renter group exists and contains $Renter so DENY ACEs survive user delete/recreate (new SID).
 if (-not (Get-LocalGroup -Name $RenterGroup -ErrorAction SilentlyContinue)) {
-    New-LocalGroup -Name $RenterGroup -Description 'Restricted rental accounts (group-based ACLs survive user recreation)' | Out-Null
+    New-LocalGroup -Name $RenterGroup -Description 'nextGPU rental restricted access' | Out-Null
 }
 if (Get-LocalUser -Name $Renter -ErrorAction SilentlyContinue) {
     $isMember = Get-LocalGroupMember -Group $RenterGroup -ErrorAction SilentlyContinue |
@@ -54,6 +57,11 @@ foreach ($root in $roots) {
     if (-not (Grant-SteamLibrarySteamUserAcl -LibraryRoot $root -SteamUser $SteamUser -RenterGroup $RenterGroup -IncludeAdmin:$IncludeAdmin)) {
         Write-Host "WARN: Steam library ACL for $SteamUser did not fully apply on $root"
     }
+}
+
+if ($UpdateNewGames) {
+    Write-Host "Steam user library ACL updated for current games. Disk deny for $RenterGroup was left unchanged."
+    exit 0
 }
 
 # Deny renter group ($RenterGroup) full access on all non-system fixed drives (e.g. Z:\, D:\, E:\)

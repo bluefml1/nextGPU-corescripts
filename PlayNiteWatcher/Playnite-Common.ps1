@@ -837,7 +837,7 @@ function Grant-PlayniteSteamUserAcl {
 
     $aclGroup = 'NextGPUSteam'
     if (-not (Get-LocalGroup -Name $aclGroup -ErrorAction SilentlyContinue)) {
-        New-LocalGroup -Name $aclGroup -Description 'Stable ACL principal for nextGPU-steam across account recreation' | Out-Null
+        New-LocalGroup -Name $aclGroup -Description 'ACL group for nextGPU-steam' | Out-Null
     }
     $alreadyMember = $false
     foreach ($member in @(Get-LocalGroupMember -Group $aclGroup -ErrorAction SilentlyContinue)) {
@@ -858,12 +858,30 @@ function Grant-PlayniteSteamUserAcl {
         & icacls.exe $normalized /grant 'BUILTIN\Users:(OI)(CI)(RX)' /T /C /Q 2>&1 | Out-Null
         & icacls.exe $normalized /deny 'NextGPURestricted:(OI)(CI)(W,DE,DC)' /T /C /Q 2>&1 | Out-Null
 
-        # Remove prior ACE then grant Modify to the stable group (idempotent).
+        # Allow NextGPUSteam Modify on the Playnite folder and everything under it.
+        # nextGPU-steam receives this through group membership after the account is recreated.
         & icacls.exe $normalized /remove $aclGroup /T /C /Q 2>&1 | Out-Null
         $grantSpec = '{0}:(OI)(CI)(M)' -f $aclGroup
-        & icacls.exe $normalized /grant $grantSpec /T /C /Q 2>&1 | Out-Null
+        & icacls.exe $normalized /grant:r $grantSpec /T /C /Q 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Write-PlayniteRentalAccessLog "icacls grant for $aclGroup reported errors on $normalized." 'WARN' $LogAction
+            return $false
+        }
+
+        $groupSid = (Get-LocalGroup -Name $aclGroup -ErrorAction Stop).SID.Value
+        $acl = Get-Acl -LiteralPath $normalized
+        $modifyAllowed = $false
+        foreach ($rule in @($acl.Access)) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            $identity = [string]$rule.IdentityReference.Value
+            if ($identity -ne $groupSid -and $identity -notmatch '(^|\\)NextGPUSteam$') { continue }
+            if (($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Modify) -eq [System.Security.AccessControl.FileSystemRights]::Modify) {
+                $modifyAllowed = $true
+                break
+            }
+        }
+        if (-not $modifyAllowed) {
+            Write-PlayniteRentalAccessLog "NextGPUSteam Modify is missing on $normalized after the grant." 'ERROR' $LogAction
             return $false
         }
     }

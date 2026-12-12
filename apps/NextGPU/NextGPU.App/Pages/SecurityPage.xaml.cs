@@ -356,10 +356,10 @@ public partial class SecurityPage : Page
         ActionPageTools.AddPowerShellButton(HostPanel, "1.10b Set repo-root.txt (Sunshine/steam runtime)",
             @"scripts\runtime\Set-NextGpuRepoRoot.ps1", "", keepConsoleOpen: true,
             helpText: "Writes %ProgramData%\\nextGPU\\repo-root.txt so launchGame can find Start-NextGpuSteamClient.ps1.");
-        AddConfirmed(HostPanel, "1.11 Hide NextGPU-Admin & nextGPU-steam on lock screen + Deny Admin RDP",
+        AddConfirmed(HostPanel, "1.11 Hide NextGPU-Admin & nextGPU-steam on lock screen",
             @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "-Apply",
-            "Hide NextGPU-Admin and nextGPU-steam from the lock/sign-in screen and deny RDP for NextGPU-Admin?\n\nRemoves SeDenyInteractiveLogonRight on NextGPU-Admin so service elevate / prereqs (CreateProcessWithLogonW) keep working.\nRequires another Administrators account (e.g. NextGPU-Authority).",
-            "SpecialAccounts\\UserList=0 for NextGPU-Admin + nextGPU-steam; SeDenyRemoteInteractive for NextGPU-Admin (keeps CreateProcessWithLogonW working).");
+            "Hide NextGPU-Admin, nextGPU-steam, and NextGPU-Authority from the lock/sign-in screen?\n\nRemoves SeDenyInteractiveLogonRight and SeDenyRemoteInteractiveLogonRight on NextGPU-Admin so service elevate / prereqs (CreateProcessWithLogonW) keep working and RDP as NextGPU-Admin stays allowed.\nRequires another Administrators account (e.g. NextGPU-Authority).",
+            "SpecialAccounts\\UserList=0 for NextGPU-Admin, nextGPU-steam, and NextGPU-Authority. NextGPU-Admin is not denied interactive logon or RDP.");
         ActionPageTools.AddPowerShellButton(HostPanel, "1.11b Clear RDP deny & unhide lock-screen users (recovery)",
             @"scripts\runtime\Set-NextGpuDenyInteractiveLogon.ps1", "-Clear", keepConsoleOpen: true,
             helpText: "Clears deny-interactive/deny-RDP lists, unhides SpecialAccounts\\UserList, and restores Administrators + Remote Desktop Users RDP allow.");
@@ -376,6 +376,9 @@ public partial class SecurityPage : Page
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.2 Grant Steam library ACL & deny nextGPU on all disks",
             @"scripts\runtime\Grant-SteamLibrarySteamUserAcl.ps1", "-IncludeAdmin", keepConsoleOpen: true,
             helpText: "Same Steam library ACL previously used for NextGPU-Admin, applied to the NextGPUSteam group that nextGPU-steam belongs to: Modify on the Steam client and steamapps, Full Control on each game folder, deny create on common, deny write on libraryfolders.vdf. The group SID stays the same when nextGPU-steam is recreated. Also deny nextGPU full access on all non-system disks, other user profiles, and custom C:\\ folders (keeps C:\\Users\\nextGPU and OS paths).");
+        ActionPageTools.AddPowerShellButton(SteamPanel, "2.3 Update ACL for new games",
+            @"scripts\runtime\Grant-SteamLibrarySteamUserAcl.ps1", "-IncludeAdmin -UpdateNewGames", keepConsoleOpen: true,
+            helpText: "Ops only. After installing a new Steam title, re-apply the NextGPUSteam library ACL so each current game folder gets Full Control. Does not change the nextGPU disk deny from 2.2. Safe to run again.");
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.4 Start Steam as nextGPU-steam",
             @"scripts\runtime\Start-NextGpuSteamClient.ps1", "", keepConsoleOpen: true,
             helpText: "Uses the DPAPI steam-user secret. Does not elevate Steam.");

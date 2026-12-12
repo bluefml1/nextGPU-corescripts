@@ -203,8 +203,8 @@ internal static class PrepareSteamPlayClient
 
         if (!File.Exists(steamExe))
         {
-            error = $"steam exe not found: {steamExe}";
-            return false;
+            // Missing visibility for this account must not block the service call.
+            WriteLog("WARN", $"steam exe not visible to {Environment.UserName}: {steamExe}; forwarding to service");
         }
 
         if (string.IsNullOrWhiteSpace(installDir))

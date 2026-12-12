@@ -473,6 +473,14 @@ try {
 
         # Desktop / manual games: allowlist / @ADMIN only.
         if (Test-IsAlreadyElevatedAction -Path $path -Arguments $existingArgs) {
+            $elevatedExe = ''
+            if ($existingArgs -match '(?i)--exe\s+"([^"]+)"') {
+                $elevatedExe = $Matches[1]
+            }
+            elseif ($existingArgs -match '(?i)--exe\s+(\S+)') {
+                $elevatedExe = $Matches[1]
+            }
+
             $already++
             continue
         }

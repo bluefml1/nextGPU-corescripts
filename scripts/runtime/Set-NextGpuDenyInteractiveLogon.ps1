@@ -2,7 +2,8 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Deny interactive + RDP logon for NextGPU-Admin and/or NextGPU-Authority.
+  Hide NextGPU-Admin, nextGPU-steam, and NextGPU-Authority on the sign-in screen.
+  NextGPU-Admin keeps interactive logon and RDP. NextGPU-Authority can still be denied RDP.
 
 .DESCRIPTION
   Apply: add the target account SID to SeDenyInteractiveLogonRight and
@@ -317,7 +318,7 @@ $dbPath = Join-Path $env:TEMP ("nextgpu_deny_interactive_{0}.sdb" -f [guid]::New
 try {
     if ($Apply) {
         Test-ApplySafeguards -AdminAccount $admin
-        Write-Host "[*] Applying deny RDP + hide on sign-in screen for $AdminUser ($adminSidToken)..."
+        Write-Host "[*] Applying hide on sign-in screen for $AdminUser ($adminSidToken)..."
         Export-UserRightsInf -CfgPath $cfgPath
         $raw = Get-Content -LiteralPath $cfgPath -Encoding Unicode
         $lines = [System.Collections.Generic.List[string]]::new()
@@ -339,10 +340,18 @@ try {
         }
         Write-Host ("     SeDenyInteractiveLogonRight = {0}" -f $mergedDenyI)
 
-        # Keep SeDenyRemoteInteractiveLogonRight so RDP as $AdminUser stays blocked.
+        # NextGPU-Admin is allowed to use RDP. Remove a previous deny for this account.
+        # NextGPU-Authority stays denied for RDP when Apply targets that account.
         $existingDenyR = Get-PrivilegeValueFromInf -RawLines $raw -PrivilegeName 'SeDenyRemoteInteractiveLogonRight'
         $denyRTokens = @(Get-PrivilegeSidTokens -ValuePart $existingDenyR)
-        if ($denyRTokens -notcontains $adminSidToken) {
+        if ($AdminUser -eq 'NextGPU-Admin') {
+            $denyRTokens = @($denyRTokens | Where-Object {
+                $_ -ne $adminSidToken -and
+                $_ -ine $AdminUser -and
+                $_ -inotlike "*\$AdminUser"
+            })
+        }
+        elseif ($denyRTokens -notcontains $adminSidToken) {
             $denyRTokens = @($denyRTokens + $adminSidToken)
         }
         $mergedDenyR = Format-PrivilegeSidList -Tokens $denyRTokens
@@ -380,12 +389,13 @@ try {
 
         Set-Content -LiteralPath $cfgPath -Value $lines -Encoding Unicode
         Import-UserRightsInf -CfgPath $cfgPath -DbPath $dbPath
-        Write-Host "[OK] $AdminUser denied interactive console + RDP logon."
         if ($AdminUser -eq 'NextGPU-Admin') {
+            Write-Host "[OK] $AdminUser hidden on the sign-in screen. Interactive logon and RDP stay allowed."
             Write-Host '     Ops: use NextGPU-Authority (or another Administrators member).'
             Write-Host '     Service elevate as NextGPU-Admin is unchanged.'
         }
         else {
+            Write-Host "[OK] $AdminUser denied RDP logon."
             Write-Host '     Ops break-glass: built-in Administrator (enabled by Apply).'
             Write-Host '     Current Authority session remains until logoff/reboot.'
         }

@@ -190,6 +190,7 @@ public sealed class AllowlistService
 
     /// <summary>
     /// Match a client-supplied exe + args to an allowlisted entry (exact path + args),
+    /// an allowlisted desktop exe whose Play arguments differ from the export,
     /// or to an @ADMIN install-dir game EXE (IFEO → play-elevated sends the game binary).
     /// </summary>
     public ResolvedApp? TryMapByLaunch(string exe, string? args) =>
@@ -234,6 +235,57 @@ public sealed class AllowlistService
             {
                 matchedAppId = matchId;
                 return match;
+            }
+
+            // Desktop export stores empty args, while Playnite Play sends the library
+            // arguments (Garena: -silentlaunch -gxxsvclaunch). Match the allowlisted
+            // desktop exe by path and keep the caller arguments.
+            if (AllowsDesktopPathMatch(normExe))
+            {
+                ResolvedApp? pathMatch = null;
+                int pathMatchId = 0;
+                bool ambiguous = false;
+                foreach (var kv in _appMap)
+                {
+                    var app = kv.Value;
+                    if (app.Kind == AppKind.PlayniteStart)
+                        continue;
+                    if (!LaunchPathUtil.PathsEqual(normExe, LaunchPathUtil.NormalizePath(app.Exe)))
+                        continue;
+
+                    if (pathMatch != null && pathMatch.RunAsAdmin != app.RunAsAdmin)
+                    {
+                        ambiguous = true;
+                        break;
+                    }
+
+                    pathMatch = app;
+                    pathMatchId = kv.Key;
+                }
+
+                if (ambiguous)
+                {
+                    _log.LogWarning(
+                        "Ambiguous allowlist path match for exe={Exe}; rejecting",
+                        normExe);
+                    return null;
+                }
+
+                if (pathMatch != null)
+                {
+                    matchedAppId = pathMatchId;
+                    _log.LogInformation(
+                        "Matched allowlisted desktop exe={Exe} appId={AppId} with caller args={Args}",
+                        normExe, pathMatchId, args ?? "");
+                    return new ResolvedApp
+                    {
+                        Exe = pathMatch.Exe,
+                        Args = args ?? "",
+                        WorkingDir = pathMatch.WorkingDir,
+                        Kind = pathMatch.Kind,
+                        RunAsAdmin = pathMatch.RunAsAdmin
+                    };
+                }
             }
 
             // IFEO path: game EXE under @ADMIN install directory (not steam.exe -applaunch).
@@ -479,6 +531,23 @@ public sealed class AllowlistService
         {
             _log.LogError(ex, "Failed to parse resolved-appids.txt");
         }
+    }
+
+    private static bool AllowsDesktopPathMatch(string exePath)
+    {
+        string leaf = Path.GetFileName(exePath);
+        if (string.IsNullOrEmpty(leaf))
+            return false;
+
+        return !leaf.Equals("steam.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("Playnite.DesktopApp.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("Playnite.FullscreenApp.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("pwsh.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("wscript.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("cscript.exe", StringComparison.OrdinalIgnoreCase)
+            && !leaf.Equals("NextGPU.Launcher.exe", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsLauncherExe(string exePath)

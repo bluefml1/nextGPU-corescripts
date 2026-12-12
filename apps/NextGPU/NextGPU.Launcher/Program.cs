@@ -562,18 +562,47 @@ internal static class Program
             wShowWindow = Native.SW_SHOW
         };
 
-        bool ok = Native.CreateProcessWithLogonW(
-            userName,
-            domain,
-            password,
-            Native.LOGON_WITH_PROFILE,
-            null,
-            commandLine,
-            Native.NORMAL_PRIORITY_CLASS,
-            IntPtr.Zero,
-            workDir,
-            ref si,
-            out Native.PROCESS_INFORMATION pi);
+        // Playnite starts NextGPU.Launcher.exe itself. That single-file exe extracts
+        // native libraries before Main, using TEMP or DOTNET_BUNDLE_EXTRACT_BASE_DIR.
+        // nextGPU-steam is given TEMP=C:\Windows\TEMP when the profile is not loaded,
+        // and that folder is not a reliable extract location. Point both at bundle-cache,
+        // which Users can modify, so the Play launcher can start and call the service.
+        IntPtr envBlock = IntPtr.Zero;
+        uint createFlags = Native.NORMAL_PRIORITY_CLASS;
+        try
+        {
+            envBlock = BuildLogonEnvironment(out string tempDir);
+            createFlags |= Native.CREATE_UNICODE_ENVIRONMENT;
+            Log($"CreateProcessWithLogonW env TEMP={tempDir} extract={Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "nextGPU", "bundle-cache")}");
+        }
+        catch (Exception ex)
+        {
+            envBlock = IntPtr.Zero;
+            Log($"CreateProcessWithLogonW environment fallback: {ex.Message}");
+        }
+
+        bool ok;
+        Native.PROCESS_INFORMATION pi;
+        try
+        {
+            ok = Native.CreateProcessWithLogonW(
+                userName,
+                domain,
+                password,
+                Native.LOGON_WITH_PROFILE,
+                null,
+                commandLine,
+                createFlags,
+                envBlock,
+                workDir,
+                ref si,
+                out pi);
+        }
+        finally
+        {
+            if (envBlock != IntPtr.Zero)
+                Marshal.FreeHGlobal(envBlock);
+        }
 
         if (!ok)
         {
@@ -610,6 +639,43 @@ internal static class Program
         }
 
         return true;
+    }
+
+    private static IntPtr BuildLogonEnvironment(out string tempDir)
+    {
+        string bundleCache = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "nextGPU",
+            "bundle-cache");
+        tempDir = Path.Combine(bundleCache, "temp");
+        try
+        {
+            Directory.CreateDirectory(bundleCache);
+            Directory.CreateDirectory(tempDir);
+        }
+        catch
+        {
+            tempDir = bundleCache;
+        }
+
+        var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            string? key = entry.Key?.ToString();
+            if (string.IsNullOrEmpty(key))
+                continue;
+            vars[key] = entry.Value?.ToString() ?? "";
+        }
+
+        vars["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = bundleCache;
+        vars["TEMP"] = tempDir;
+        vars["TMP"] = tempDir;
+
+        var sb = new StringBuilder();
+        foreach (var kv in vars.OrderBy(item => item.Key, StringComparer.OrdinalIgnoreCase))
+            sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
+        sb.Append('\0');
+        return Marshal.StringToHGlobalUni(sb.ToString());
     }
 
     private static bool LaunchViaCreateProcess(
