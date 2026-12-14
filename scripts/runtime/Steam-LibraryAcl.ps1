@@ -519,12 +519,9 @@ function Repair-SteamGameDirInheritedAcl {
 function Grant-SteamLibrarySteamUserAcl {
     <#
     .SYNOPSIS
-        Apply the previous NextGPU-Admin Steam library ACL to the NextGPUSteam group.
-        nextGPU-steam is a member of that group, so the grant survives account recreation.
-        Game folders are granted at the folder itself. Children that inherit receive Full Control.
-        steamapps / downloading / temp / workshop: Modify.
-        common: RX, deny create file and create folder on common only.
-        Each game dir: Full Control for children, deny delete of the game folder itself.
+        Leave existing Steam library permissions in place.
+        Deny NextGPUSteam the right to create a new game folder or file in steamapps\common.
+        nextGPU-steam is a member of that group, so the deny survives account recreation.
     #>
     param(
         [Parameter(Mandatory)][string]$LibraryRoot,
@@ -533,6 +530,8 @@ function Grant-SteamLibrarySteamUserAcl {
         [switch]$IncludeAdmin
     )
 
+    $null = $RenterGroup
+    $null = $IncludeAdmin
     $SteamUser = Resolve-NextGpuSteamAclPrincipal -SteamUser $SteamUser
     $LibraryRoot = $LibraryRoot.TrimEnd('\')
     $steamApps = Join-Path $LibraryRoot 'steamapps'
@@ -546,57 +545,13 @@ function Grant-SteamLibrarySteamUserAcl {
 
     Write-Host "Grant-SteamLibrarySteamUserAcl: library root $LibraryRoot user=$SteamUser"
 
-    Write-Host "Granting Modify on steamapps for $SteamUser (this folder only, not /T)..."
-    if (-not (Invoke-SteamLibraryIcacls -Arguments @($steamApps, '/grant:r', "${SteamUser}:(OI)(CI)M"))) { $ok = $false }
-
     if (Test-Path -LiteralPath $common) {
-        Write-Host "Granting RX and deny create on common for $SteamUser..."
-        if (-not (Invoke-SteamLibraryIcacls -Arguments @($common, '/grant:r', "${SteamUser}:(OI)(CI)(RX)"))) { $ok = $false }
+        Write-Host "Denying new game folders and files in common for $SteamUser..."
         if (-not (Invoke-SteamLibraryIcacls -Arguments @($common, '/deny', "${SteamUser}:(AD)"))) { $ok = $false }
         if (-not (Invoke-SteamLibraryIcacls -Arguments @($common, '/deny', "${SteamUser}:(WD)"))) { $ok = $false }
-        if (-not (Invoke-SteamLibraryIcacls -Arguments @($common, '/deny', "${RenterGroup}:(OI)(CI)(W,M,D,DC)"))) { $ok = $false }
     }
     else {
         Write-Host "Warning: common folder not found: $common"
-    }
-
-    foreach ($gameDir in @(Get-SteamApprovedGameDirs -LibraryRoot $LibraryRoot)) {
-        if (-not (Test-Path -LiteralPath $gameDir)) { continue }
-        Write-Host "Granting Full Control on approved game dir for ${SteamUser}: $gameDir"
-        # Folder grant only. (OI)(CI) carries Full Control to children that inherit.
-        # Do not enumerate the game tree here; that scan is what makes the apply take so long.
-        $granted = Invoke-SteamLibraryIcacls -Arguments @($gameDir, '/grant:r', "${SteamUser}:(OI)(CI)(F)")
-        if (-not $granted) {
-            Write-Host "  takeown + grant retry for $gameDir..."
-            $prev = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try {
-                $null = & takeown.exe /F $gameDir /D Y 2>&1
-            }
-            finally {
-                $ErrorActionPreference = $prev
-            }
-            $granted = Invoke-SteamLibraryIcacls -Arguments @($gameDir, '/grant:r', "${SteamUser}:(OI)(CI)(F)")
-        }
-        if (-not $granted) { $ok = $false }
-
-        Write-Host "  DENY delete on game folder only (NP) for $SteamUser..."
-        if (-not (Invoke-SteamLibraryIcacls -Arguments @($gameDir, '/deny', "${SteamUser}:(NP)(DE)"))) { $ok = $false }
-        if (-not (Invoke-SteamLibraryIcacls -Arguments @($gameDir, '/deny', "${RenterGroup}:(OI)(CI)(W,M,D)"))) { $ok = $false }
-        if ($IncludeAdmin) {
-            if (-not (Invoke-SteamLibraryIcacls -Arguments @($gameDir, '/grant:r', "*S-1-5-32-544:(OI)(CI)F"))) { $ok = $false }
-        }
-    }
-
-    foreach ($sub in @('downloading', 'temp', 'workshop')) {
-        $p = Join-Path $steamApps $sub
-        if (-not (Test-Path -LiteralPath $p)) {
-            if ($sub -eq 'workshop') { continue }
-            Write-Host "Creating steamapps\$sub..."
-            New-Item -ItemType Directory -Path $p -Force | Out-Null
-        }
-        Write-Host "Granting Modify on steamapps\$sub for $SteamUser..."
-        if (-not (Invoke-SteamLibraryIcacls -Arguments @($p, '/grant:r', "${SteamUser}:(OI)(CI)M"))) { $ok = $false }
     }
 
     return $ok
@@ -605,8 +560,8 @@ function Grant-SteamLibrarySteamUserAcl {
 function Grant-SteamClientSteamUserAcl {
     <#
     .SYNOPSIS
-        nextGPU-steam is not an administrator, so the Steam client folder needs
-        the write access NextGPU-Admin already had through Administrators.
+        Leave existing Steam client permissions in place.
+        Deny NextGPUSteam write on libraryfolders.vdf so a new library cannot be added.
     #>
     param(
         [Parameter(Mandatory)][string]$SteamInstallPath,
@@ -620,16 +575,10 @@ function Grant-SteamClientSteamUserAcl {
         return $false
     }
 
-    Write-Host "Granting Modify on Steam client for ${SteamUser}: $SteamInstallPath"
-    $ok = Invoke-SteamLibraryIcacls -Arguments @($SteamInstallPath, '/grant:r', "${SteamUser}:(OI)(CI)M")
-    if (-not $ok) {
-        $null = & takeown.exe /F $SteamInstallPath /R /D Y 2>&1
-        $ok = Invoke-SteamLibraryIcacls -Arguments @($SteamInstallPath, '/grant:r', "${SteamUser}:(OI)(CI)M")
-    }
-
+    $ok = $true
     $vdf = Join-Path $SteamInstallPath 'config\libraryfolders.vdf'
     if (Test-Path -LiteralPath $vdf) {
-        Write-Host "Locking write access for $SteamUser on $vdf"
+        Write-Host "Denying write for $SteamUser on $vdf"
         $null = Invoke-SteamLibraryIcacls -Arguments @($vdf, '/remove:d', $SteamUser)
         if (-not (Invoke-SteamLibraryIcacls -Arguments @($vdf, '/deny', "${SteamUser}:(W)"))) { $ok = $false }
     }

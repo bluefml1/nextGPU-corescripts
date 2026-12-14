@@ -19,7 +19,15 @@ if ($Action -eq 'Status') {
     exit 0
 }
 
-New-Item -Path $path -Force | Out-Null
-Set-ItemProperty -LiteralPath $path -Name $name -Value 0 -Type DWord
+# The Policies\System key already exists. New-Item -Force tries to replace it and Windows denies that.
+if (-not (Test-Path -LiteralPath $path)) {
+    New-Item -Path $path | Out-Null
+}
+Set-ItemProperty -LiteralPath $path -Name $name -Value 0 -Type DWord -ErrorAction Stop
+$current = (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction Stop).$name
+if ($current -ne 0) {
+    Write-Error "ConsentPromptBehaviorUser is $current after apply; expected 0."
+    exit 1
+}
 # PromptBehaviorAdmin: keep prompting admins (5 = prompt on secure desktop) — do not weaken Admin
 Write-Host 'Applied ConsentPromptBehaviorUser=0 (standard users cannot elevate via UAC prompt).'

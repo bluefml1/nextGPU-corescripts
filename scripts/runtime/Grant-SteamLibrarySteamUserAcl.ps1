@@ -2,10 +2,9 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Apply the previous NextGPU-Admin Steam library ACL to nextGPU-steam, and deny
-  NextGPURestricted (renter group) write and non-system drives so ACLs survive
-  nextGPU user recreation. Also grants BUILTIN\Administrators Full on approved
-  dirs when -IncludeAdmin.
+  Deny NextGPUSteam from adding a Steam library or a new game folder, and deny
+  NextGPURestricted (renter group) on non-system drives so ACLs survive
+  nextGPU user recreation. Existing Steam folder permissions are left unchanged.
 #>
 param(
     [string]$SteamUser = 'nextGPU-steam',
@@ -13,8 +12,7 @@ param(
     [string]$RenterGroup = 'NextGPURestricted',
     [string]$AdminUser = 'NextGPU-Admin',
     [switch]$IncludeAdmin,
-    # Operator re-apply after a new Steam game is installed. Grants the current
-    # library folders to NextGPUSteam and leaves the 2.2 disk deny unchanged.
+    # Operator re-apply of the new-library and new-game denies. Leaves the 2.2 disk deny unchanged.
     [switch]$UpdateNewGames
 )
 
@@ -60,7 +58,7 @@ foreach ($root in $roots) {
 }
 
 if ($UpdateNewGames) {
-    Write-Host "Steam user library ACL updated for current games. Disk deny for $RenterGroup was left unchanged."
+    Write-Host "Steam library and new-game denies updated. Disk deny for $RenterGroup was left unchanged."
     exit 0
 }
 
@@ -100,4 +98,4 @@ if (Get-LocalGroup -Name $RenterGroup -ErrorAction SilentlyContinue) {
         & icacls $dir.FullName /deny "${RenterGroup}:(OI)(CI)F" /C | Out-Host
     }
 }
-Write-Host "Steam user library + $RenterGroup disk-deny ACL applied."
+Write-Host "Steam new-library and new-game denies + $RenterGroup disk-deny ACL applied."

@@ -295,6 +295,75 @@ function Resolve-NextGpuDomainTxtPath {
     return $null
 }
 
+function Test-NextGpuStatusApiReachable {
+    <#
+    .SYNOPSIS
+        True when the status API host resolves and accepts a TCP connection on its HTTPS port.
+    #>
+    param(
+        [string]$Uri = $script:NextGpuUpdateStatusUrl,
+        [int]$TimeoutMs = 3000
+    )
+
+    try {
+        $parsed = [uri]$Uri
+        $hostName = $parsed.Host
+        $port = $parsed.Port
+        if ($port -lt 1) {
+            $port = if ($parsed.Scheme -eq 'https') { 443 } else { 80 }
+        }
+        $addresses = [System.Net.Dns]::GetHostAddresses($hostName)
+        if (-not $addresses -or $addresses.Count -eq 0) { return $false }
+    }
+    catch {
+        return $false
+    }
+
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $pending = $client.BeginConnect($hostName, $port, $null, $null)
+        if (-not $pending.AsyncWaitHandle.WaitOne([Math]::Max($TimeoutMs, 1), $false)) {
+            return $false
+        }
+        $client.EndConnect($pending)
+        return [bool]$client.Connected
+    }
+    catch {
+        return $false
+    }
+    finally {
+        $client.Close()
+    }
+}
+
+function Wait-NextGpuStatusApiNetwork {
+    <#
+    .SYNOPSIS
+        Wait until the status API host is reachable. Returns $false when the wait expires.
+    #>
+    param(
+        [int]$TimeoutSec = 180,
+        [int]$PollSec = 3
+    )
+
+    $deadline = (Get-Date).AddSeconds([Math]::Max($TimeoutSec, 1))
+    $loggedWait = $false
+    while ((Get-Date) -lt $deadline) {
+        if (Test-NextGpuStatusApiReachable) {
+            if ($loggedWait) {
+                Write-NextGpuCommonLog '[Publish-Online] Status API network is reachable.'
+            }
+            return $true
+        }
+        if (-not $loggedWait) {
+            Write-NextGpuCommonLog "[Publish-Online] Waiting for status API network (up to ${TimeoutSec}s)."
+            $loggedWait = $true
+        }
+        Start-Sleep -Seconds ([Math]::Max($PollSec, 1))
+    }
+    return (Test-NextGpuStatusApiReachable)
+}
+
 function Get-NextGpuPrivateIp {
     try {
         $lines = ipconfig 2>$null | Select-String -Pattern '192\.168\.1\.'
@@ -470,10 +539,16 @@ function Publish-OnlineAtStartup {
         return $false
     }
 
+    if (-not (Wait-NextGpuStatusApiNetwork -TimeoutSec 180)) {
+        Write-NextGpuCommonLog '[Publish-Online] ERROR: status API network not ready; leaving coordination flags.'
+        Write-NextGpuStatusLog -Event 'PUBLISH_FAIL' -Data @{ status = 'online'; reason = 'status API network not ready' }
+        return $false
+    }
+
     $privateIp = Get-NextGpuPrivateIp
     Write-NextGpuCommonLog "[Publish-Online] identity: source=$identitySource computer_name=$computerName publicIP=$publicIp privateIP=$privateIp"
     if ($privateIp -eq '127.0.0.1') {
-        Write-NextGpuCommonLog '[Publish-Online] WARN: no 192.168.1.x address yet (network may not be ready); sending privateIP=127.0.0.1.'
+        Write-NextGpuCommonLog '[Publish-Online] WARN: no 192.168.1.x address yet; sending privateIP=127.0.0.1.'
     }
 
     if (Get-Command -Name Set-NextGpuMachineStatus -ErrorAction SilentlyContinue) {
@@ -499,12 +574,33 @@ function Publish-OnlineAtStartup {
     } | ConvertTo-Json -Compress
 
     Write-NextGpuCommonLog "[Publish-Online] POST updateStatus $payload"
-    try {
-        $response = Invoke-NextGpuStatusApiPost -Uri $script:NextGpuUpdateStatusUrl -Body $payload
-        Write-NextGpuCommonLog "[Publish-Online] updateStatus online posted. Response: $response"
+    $posted = $false
+    $lastPostError = ''
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            $response = Invoke-NextGpuStatusApiPost -Uri $script:NextGpuUpdateStatusUrl -Body $payload
+            Write-NextGpuCommonLog "[Publish-Online] updateStatus online posted. Response: $response"
+            $posted = $true
+            break
+        }
+        catch {
+            $lastPostError = $_.Exception.Message
+            Write-NextGpuCommonLog "[Publish-Online] WARN: updateStatus online attempt $attempt failed: $lastPostError"
+            if ($attempt -lt 3) {
+                if (-not (Wait-NextGpuStatusApiNetwork -TimeoutSec 30)) { break }
+                Start-Sleep -Seconds 3
+                $privateIp = Get-NextGpuPrivateIp
+                $payload = @{
+                    computer_name = $computerName
+                    publicIP      = $publicIp
+                    privateIP     = $privateIp
+                    status        = 'online'
+                } | ConvertTo-Json -Compress
+            }
+        }
     }
-    catch {
-        Write-NextGpuCommonLog "[Publish-Online] ERROR: updateStatus online failed: $($_.Exception.Message)"
+    if (-not $posted) {
+        Write-NextGpuCommonLog "[Publish-Online] ERROR: updateStatus online failed: $lastPostError"
         return $false
     }
 

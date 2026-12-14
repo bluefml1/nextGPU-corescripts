@@ -375,10 +375,10 @@ public partial class SecurityPage : Page
             helpText: "Local non-admin Steam identity; password stored in steam-user.cred.");
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.2 Grant Steam library ACL & deny nextGPU on all disks",
             @"scripts\runtime\Grant-SteamLibrarySteamUserAcl.ps1", "-IncludeAdmin", keepConsoleOpen: true,
-            helpText: "Same Steam library ACL previously used for NextGPU-Admin, applied to the NextGPUSteam group that nextGPU-steam belongs to: Modify on the Steam client and steamapps, Full Control on each game folder, deny create on common, deny write on libraryfolders.vdf. The group SID stays the same when nextGPU-steam is recreated. Also deny nextGPU full access on all non-system disks, other user profiles, and custom C:\\ folders (keeps C:\\Users\\nextGPU and OS paths).");
+            helpText: "Leaves existing Steam folder permissions in place. Denies NextGPUSteam write on libraryfolders.vdf so a new library cannot be added, and denies create on steamapps\\common so a new game folder cannot be added. The group SID stays the same when nextGPU-steam is recreated. Also deny nextGPU full access on all non-system disks, other user profiles, and custom C:\\ folders (keeps C:\\Users\\nextGPU and OS paths).");
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.3 Update ACL for new games",
             @"scripts\runtime\Grant-SteamLibrarySteamUserAcl.ps1", "-IncludeAdmin -UpdateNewGames", keepConsoleOpen: true,
-            helpText: "Ops only. After installing a new Steam title, re-apply the NextGPUSteam library ACL so each current game folder gets Full Control. Does not change the nextGPU disk deny from 2.2. Safe to run again.");
+            helpText: "Ops only. Re-apply the NextGPUSteam denies that block a new library and a new game folder. Does not change existing game-folder permissions or the nextGPU disk deny from 2.2. Safe to run again.");
         ActionPageTools.AddPowerShellButton(SteamPanel, "2.4 Start Steam as nextGPU-steam",
             @"scripts\runtime\Start-NextGpuSteamClient.ps1", "", keepConsoleOpen: true,
             helpText: "Uses the DPAPI steam-user secret. Does not elevate Steam.");
