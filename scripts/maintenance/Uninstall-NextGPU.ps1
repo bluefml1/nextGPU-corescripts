@@ -203,7 +203,7 @@ function Remove-ScheduledTaskSafe {
 function Remove-AllNextGpuScheduledTasks {
     $known = @(
         'EndSession', 'auto game launch', 'nextGPU-PlayniteLogon',
-            'nextGPU-Heartbeat', 'nextGPU-AutoRepair', 'nextGPU-AutoUpdate', 'nextGPU-NvidiaLogon',
+            'nextGPU-Heartbeat', 'nextGPU-AutoRepair', 'nextGPU-AutoUpdate', 'nextGPU-NvidiaLogon', 'nextGPU-ClientMicLogon',
             'nextGPU-ShutdownPolicyLogon', 'nextGPU-SunshineLogon',
             'nextGPU-DesktopCleanupLogon', 'nextGPU-WallpaperFitLogon',
         'nextGPU-UserStorageMount', 'nextGPU-UserStorageUnmount', 'nextGPU-UserStorageEnsureBindings',

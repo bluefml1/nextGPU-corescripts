@@ -19,6 +19,10 @@ if ($StatusOnly) {
 
 if ($u) {
     $null = Ensure-NextGpuSteamAclGroup -SteamUser $UserName
+    $ifeo = Join-Path $PSScriptRoot 'Register-NextGpuSteamServiceIfeo.ps1'
+    if (Test-Path -LiteralPath $ifeo) {
+        & $ifeo -Apply
+    }
     Write-Host "$UserName already exists. Membership in $(Get-NextGpuSteamAclGroupName) is current."
     exit 0
 }
@@ -44,4 +48,8 @@ $prot = [System.Security.Cryptography.ProtectedData]::Protect(
 try { Remove-LocalGroupMember -Group 'Administrators' -Member $UserName -ErrorAction SilentlyContinue } catch { }
 try { Remove-LocalGroupMember -Group 'NextGPURestricted' -Member $UserName -ErrorAction SilentlyContinue } catch { }
 $null = Ensure-NextGpuSteamAclGroup -SteamUser $UserName
+$ifeo = Join-Path $PSScriptRoot 'Register-NextGpuSteamServiceIfeo.ps1'
+if (Test-Path -LiteralPath $ifeo) {
+    & $ifeo -Apply
+}
 Write-Host "Created $UserName and added it to $(Get-NextGpuSteamAclGroupName) (password not printed; service uses token, not this password for Steam UI)."

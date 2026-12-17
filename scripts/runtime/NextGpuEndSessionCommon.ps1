@@ -7,6 +7,7 @@
 $script:NextGpuProgramDataDir = Join-Path $env:ProgramData 'nextGPU'
 $script:NextGpuVendorIdPath = Join-Path $script:NextGpuProgramDataDir 'vendor-id.txt'
 $script:NextGpuEndSessionPendingFlagPath = Join-Path $script:NextGpuProgramDataDir 'endsession-reset-pending.flag'
+$script:NextGpuEndSessionReadyPath = Join-Path $script:NextGpuProgramDataDir 'endsession-ready.json'
 $script:NextGpuUpdateStatusUrl = 'https://oa0bwhfkqk.execute-api.ap-southeast-1.amazonaws.com/updateStatus'
 
 $nextGpuStatusLogHelper = Join-Path $PSScriptRoot 'NextGpuStatusLog.ps1'
@@ -192,6 +193,117 @@ function Clear-NextGpuEndSessionPendingFlag {
 
 function Test-NextGpuEndSessionPendingFlag {
     return (Test-Path -LiteralPath $script:NextGpuEndSessionPendingFlagPath)
+}
+
+function Clear-NextGpuEndSessionReady {
+    if (Test-Path -LiteralPath $script:NextGpuEndSessionReadyPath) {
+        Remove-Item -LiteralPath $script:NextGpuEndSessionReadyPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Set-NextGpuEndSessionReady {
+    param(
+        [string]$Renter = 'nextGPU',
+        [string]$AdminUser = 'NextGPU-Admin',
+        [string]$SteamUser = 'nextGPU-steam'
+    )
+
+    if (-not (Test-Path -LiteralPath $script:NextGpuProgramDataDir)) {
+        New-Item -ItemType Directory -Path $script:NextGpuProgramDataDir -Force | Out-Null
+    }
+
+    $payload = [ordered]@{
+        state      = 'ready'
+        updated_at = (Get-Date).ToUniversalTime().ToString('o')
+        renter     = $Renter
+        admin      = $AdminUser
+        steam      = $SteamUser
+    }
+    $json = $payload | ConvertTo-Json -Compress
+    $tmp = "$($script:NextGpuEndSessionReadyPath).tmp"
+    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $script:NextGpuEndSessionReadyPath -Force -ErrorAction Stop
+}
+
+function Test-NextGpuLocalGroupHasUser {
+    param(
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$User
+    )
+
+    foreach ($member in @(Get-LocalGroupMember -Group $Group -ErrorAction SilentlyContinue)) {
+        if ($member.Name -match "(^|\\)$([regex]::Escape($User))$") {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Test-NextGpuEndSessionReadyForNextSession {
+    param(
+        [string]$Renter = 'nextGPU',
+        [string]$AdminUser = 'NextGPU-Admin',
+        [string]$SteamUser = 'nextGPU-steam',
+        [string]$SteamGroup = 'NextGPUSteam'
+    )
+
+    if (-not (Test-Path -LiteralPath $script:NextGpuEndSessionReadyPath)) {
+        return @{ Ok = $false; Reason = 'EndSession ready mark is missing' }
+    }
+
+    try {
+        $mark = Get-Content -LiteralPath $script:NextGpuEndSessionReadyPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        return @{ Ok = $false; Reason = 'EndSession ready mark is unreadable' }
+    }
+
+    if ([string]$mark.state -ne 'ready') {
+        return @{ Ok = $false; Reason = "EndSession ready mark state is '$($mark.state)'" }
+    }
+
+    if (Test-NextGpuEndSessionPendingFlag) {
+        return @{ Ok = $false; Reason = 'EndSession pending flag is still set' }
+    }
+
+    foreach ($name in @($Renter, $AdminUser, $SteamUser)) {
+        $user = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
+        if (-not $user -or -not $user.Enabled) {
+            return @{ Ok = $false; Reason = "Account '$name' is missing or disabled" }
+        }
+    }
+
+    if (-not (Test-NextGpuLocalGroupHasUser -Group $SteamGroup -User $SteamUser)) {
+        return @{ Ok = $false; Reason = "'$SteamUser' is not in $SteamGroup" }
+    }
+
+    if (-not (Test-NextGpuLocalGroupHasUser -Group 'NextGPURestricted' -User $Renter)) {
+        return @{ Ok = $false; Reason = "'$Renter' is not in NextGPURestricted" }
+    }
+
+    $profileDir = Join-Path $env:SystemDrive "Users\$Renter"
+    if (Test-Path -LiteralPath $profileDir) {
+        return @{ Ok = $false; Reason = "Profile folder still present: $profileDir" }
+    }
+
+    $profiles = @(
+        Get-CimInstance -ClassName Win32_UserProfile -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.LocalPath -and ((Split-Path -Leaf $_.LocalPath.TrimEnd('\')) -ieq $Renter)
+            }
+    )
+    if ($profiles.Count -gt 0) {
+        return @{ Ok = $false; Reason = "Profile still registered for '$Renter'" }
+    }
+
+    $sessionPattern = '^\s*>?' + [regex]::Escape($Renter) + '\s'
+    foreach ($line in @(quser.exe 2>$null)) {
+        if ($line -match $sessionPattern) {
+            return @{ Ok = $false; Reason = "'$Renter' is still logged on" }
+        }
+    }
+
+    return @{ Ok = $true; Reason = 'EndSession ready mark matches the current host state' }
 }
 
 function Test-NextGpuIsValidRepoRoot {

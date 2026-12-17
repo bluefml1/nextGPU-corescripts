@@ -7,19 +7,34 @@ public sealed class NextGPUService : BackgroundService
 {
     private readonly ILogger<NextGPUService> _log;
     private readonly LaunchPipeServer _pipeServer;
+    private readonly PlayPrivilegeHandoff _playHandoff;
 
     public NextGPUService(
         ILogger<NextGPUService> log,
-        LaunchPipeServer pipeServer)
+        LaunchPipeServer pipeServer,
+        PlayPrivilegeHandoff playHandoff)
     {
         _log = log;
         _pipeServer = pipeServer;
+        _playHandoff = playHandoff;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         LaunchInterop.EnsureInitialized();
         _log.LogInformation("NextGPUService starting...");
+        if (InterventionPolicy.Enabled)
+        {
+            SteamServiceIfeo.EnsureRegistered(_log);
+            _playHandoff.Start();
+        }
+        else
+        {
+            SteamServiceIfeo.Unregister(_log);
+            AdminHelperIfeo.UnregisterAll(_log);
+            _log.LogInformation("Steam intervention disabled: IFEO and privilege handoff are off");
+        }
+
         SteamClientServiceEnsurer.EnsureReady(_log);
 
         try
@@ -39,6 +54,7 @@ public sealed class NextGPUService : BackgroundService
     public override void Dispose()
     {
         _pipeServer.Dispose();
+        _playHandoff.Dispose();
         base.Dispose();
     }
 }

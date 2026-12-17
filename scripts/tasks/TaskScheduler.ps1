@@ -9,6 +9,7 @@ $taskScripts = @(
     'Register-HeartbeatTask.ps1',
     'Register-AutoRepairTask.ps1',
     'Register-NvidiaLogonTask.ps1',
+    'Register-ClientMicLogonTask.ps1',
     'Register-EndSessionTask.ps1',
     'Register-RentalUserResetTask.ps1',
     'Register-NextGpuEndSessionRecoveryTask.ps1',

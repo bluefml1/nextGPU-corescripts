@@ -5,7 +5,7 @@ using System.Windows.Forms;
 namespace NextGPU.Launcher;
 
 /// <summary>
-/// Topmost host-desktop overlay while Service runs ensure-game-prereqs.
+/// Topmost host-desktop overlay while the service reruns an installer the game could not start.
 /// Visible to the renter through Sunshine/Moonlight.
 /// </summary>
 internal sealed class PrereqOverlayForm : Form
@@ -35,7 +35,7 @@ internal sealed class PrereqOverlayForm : Form
             AutoSize = false,
             Dock = DockStyle.Top,
             Height = 48,
-            Text = "Preparing prerequisites…",
+            Text = "Installing…",
             ForeColor = Color.White,
             Font = new Font("Segoe UI", 14f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleCenter,
@@ -46,7 +46,7 @@ internal sealed class PrereqOverlayForm : Form
         {
             AutoSize = false,
             Dock = DockStyle.Fill,
-            Text = "Installing Admin redistributables / anti-cheat setup.\nSteam will start when this finishes.",
+            Text = "The game could not install this itself.\nNextGPU is installing it now.",
             ForeColor = Color.FromArgb(200, 210, 220),
             Font = new Font("Segoe UI", 10f, FontStyle.Regular),
             TextAlign = ContentAlignment.TopCenter,
@@ -98,10 +98,17 @@ internal sealed class PrereqOverlayForm : Form
             int total = root.TryGetProperty("total", out var t) && t.TryGetInt32(out int tv) ? tv : 0;
             string? message = root.TryGetProperty("message", out var m) ? m.GetString() : null;
 
+            if (phase.Equals("done", StringComparison.OrdinalIgnoreCase) ||
+                phase.Equals("error", StringComparison.OrdinalIgnoreCase))
+            {
+                BeginInvoke(Close);
+                return;
+            }
+
             string line = phase switch
             {
                 "done" => "Done.",
-                "error" => "Finished with warnings — continuing to Steam.",
+                "error" => "Install did not finish.",
                 _ when total > 0 && !string.IsNullOrEmpty(current)
                     => $"Step {index}/{total}: {current}",
                 _ when !string.IsNullOrEmpty(message) => message!,

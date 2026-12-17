@@ -35,6 +35,11 @@ builder.Services
     .AddSingleton<ElevatedLauncher>()
     .AddSingleton<LaunchCompanionService>()
     .AddSingleton<GamePrereqService>()
+    .AddSingleton<PlayPrivilegeHandoff>()
+    .AddSingleton(sp => new SteamInstallScriptForwarder(
+        sp.GetRequiredService<ILoggerFactory>().CreateLogger("SteamInstallScriptForwarder"),
+        sp.GetRequiredService<AllowlistService>(),
+        sp.GetRequiredService<PlayPrivilegeHandoff>()))
     .AddSingleton<LaunchPipeServer>()
     .AddHostedService<NextGPUService>();
 

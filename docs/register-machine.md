@@ -213,6 +213,7 @@ The root launcher delegates to `scripts/provisioning/RegisterMachine_Beta.bat`. 
     | `Register-HeartbeatTask.ps1` | `nextGPU-Heartbeat` | At boot + every 5 minutes (SYSTEM) |
     | `Register-AutoRepairTask.ps1` | `nextGPU-AutoRepair` | At boot + every 1 minute (SYSTEM) |
     | `Register-NvidiaLogonTask.ps1` | `nextGPU-NvidiaLogon` | At user logon — starts NVIDIA app in session |
+    | `Register-ClientMicLogonTask.ps1` | `nextGPU-ClientMicLogon` | At nextGPU logon — sets Steam Streaming Microphone as default recording |
     | `Register-EndSessionTask.ps1` | `EndSession` | Application log event `LogoffManager` ID 2002 → `C:\Program Files\Sunshine\scripts\endSession.ps1` |
     | `Register-NextGpuEndSessionRecoveryTask.ps1` | `nextGPU-EndSessionRecoveryStartup` | At startup — finishes interrupted EndSession profile resets, then publishes `online` |
     | `launchGameTaskScheduler.ps1` | `auto game launch` | At user logon → Sunshine `launchGame.ps1` (falls back to repo `sunshine\launchGame.ps1` or `Z:\launchGame.ps1`) |
@@ -396,6 +397,7 @@ Heartbeat and auto-repair are **scheduled tasks**, not services (`nextGPU-Heartb
 | `nextGPU-AutoRepair` | `auto-repair.bat` every 1 min |
 | `nextGPU-SunshineLogon` | Start Sunshine in the user session at logon |
 | `nextGPU-NvidiaLogon` | Start NVIDIA app at logon |
+| `nextGPU-ClientMicLogon` | At nextGPU logon, set Steam Streaming Microphone as the default recording device |
 | `EndSession` | Run Sunshine `endSession.ps1` on `LogoffManager` event 2002 |
 | `nextGPU-EndSessionRecoveryStartup` | Finish interrupted EndSession resets and publish `online` at boot |
 | `auto game launch` | Run `launchGame.ps1` at logon |

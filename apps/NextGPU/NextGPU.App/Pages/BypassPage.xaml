@@ -9,7 +9,7 @@
                 <StackPanel>
                     <TextBlock Text="Bypass" Style="{StaticResource SectionTitleText}"/>
                     <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,8,0,0"
-                               Text="Allowlist elevation and Clean Session folder rules. Create NextGPU-Admin / nextGPU-steam and install NextGPUService on the Security page. Steam ACL helpers remain here for convenience."/>
+                               Text="Allowlist elevation and Clean Session folder rules. Create NextGPU-Admin / nextGPU-steam, install NextGPUService, and apply Steam ACL on the Security page."/>
                 </StackPanel>
             </Border>
 
@@ -23,14 +23,12 @@
                             Margin="0,-1,0,0">
                         <StackPanel>
                             <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
-                                       Text="Steam library ACL for NextGPU-Admin. Create users and install the launcher service on Security → Host (P0)."/>
+                                       Text="Create users, install the launcher service, and apply Steam ACL on Security."/>
 
                             <TextBlock Text="ACCOUNTS &amp; SERVICE" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
                             <StackPanel x:Name="AdminSetupPanel" Margin="0,0,0,16"/>
 
-                            <TextBlock Text="STEAM LIBRARY ACL" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
-                            <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"
-                                       Text="Grant NextGPU-Admin NTFS access on Steam library folders so elevated game launches can read game files."/>
+                            <TextBlock Text="STEAM ACL" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
                             <StackPanel x:Name="SetupPanel"/>
                         </StackPanel>
                     </Border>

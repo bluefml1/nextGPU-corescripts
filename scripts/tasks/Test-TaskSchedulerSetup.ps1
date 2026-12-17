@@ -38,6 +38,7 @@ $expectedChain = @(
     'Register-HeartbeatTask.ps1',
     'Register-AutoRepairTask.ps1',
     'Register-NvidiaLogonTask.ps1',
+    'Register-ClientMicLogonTask.ps1',
     'Register-EndSessionTask.ps1',
     'Register-RentalUserResetTask.ps1',
     'Register-NextGpuEndSessionRecoveryTask.ps1'
@@ -50,6 +51,7 @@ foreach ($scriptName in @(
     'Register-HeartbeatTask.ps1',
     'Register-AutoRepairTask.ps1',
     'Register-NvidiaLogonTask.ps1',
+    'Register-ClientMicLogonTask.ps1',
     'Register-EndSessionTask.ps1',
     'Register-RentalUserResetTask.ps1',
     'Register-NextGpuEndSessionRecoveryTask.ps1',
@@ -90,6 +92,11 @@ Test-Line 'NextGpuEndSessionCommon.ps1' (Test-Path -LiteralPath $endSessionCommo
 
 $nvidiaStart = Join-Path $repoRoot 'scripts\provisioning\Start-Nvidia-InSession.ps1'
 Test-Line 'Start-Nvidia-InSession.ps1' (Test-Path -LiteralPath $nvidiaStart) $nvidiaStart
+
+$micLogon = Join-Path $repoRoot 'scripts\drivers\Invoke-ClientMicLogonSetup.ps1'
+Test-Line 'Invoke-ClientMicLogonSetup.ps1' (Test-Path -LiteralPath $micLogon) $micLogon
+$micDefault = Join-Path $repoRoot 'scripts\drivers\Set-ClientMicDefaultRecording.ps1'
+Test-Line 'Set-ClientMicDefaultRecording.ps1' (Test-Path -LiteralPath $micDefault) $micDefault
 
 $nvidiaLogonHelper = Join-Path $repoRoot 'scripts\desktop\NextGpuLogonTask.ps1'
 Test-Line 'NextGpuLogonTask.ps1 (NVIDIA logon helper)' (Test-Path -LiteralPath $nvidiaLogonHelper) $nvidiaLogonHelper
@@ -164,6 +171,7 @@ if ($Register) {
             'nextGPU-Heartbeat'  = @{ Interval = 'PT5M'; Bat = 'heartbeat-only.bat' }
             'nextGPU-AutoRepair' = @{ Interval = 'PT1M'; Bat = 'auto-repair.bat' }
             'nextGPU-NvidiaLogon' = @{ Interval = $null; Bat = 'Start-Nvidia-InSession.ps1' }
+            'nextGPU-ClientMicLogon' = @{ Interval = $null; Bat = 'Invoke-ClientMicLogonSetup.ps1' }
             'EndSession'         = @{ Interval = $null; Bat = $null }
             'RentalUserReset'    = @{ Interval = $null; Bat = 'resetRentalUser.ps1' }
             'nextGPU-EndSessionRecoveryStartup' = @{ Interval = $null; Bat = 'Recover-NextGpuEndSessionAtStartup.ps1' }

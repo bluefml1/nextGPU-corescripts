@@ -2,7 +2,15 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  A10: Disable UAC elevate path for standard users (ConsentPromptBehaviorUser=0).
+  A10: Apply the working-host rental UAC values.
+
+.DESCRIPTION
+  Apply writes the same four values measured on the working host:
+    EnableLUA=0
+    ConsentPromptBehaviorAdmin=0
+    ConsentPromptBehaviorUser=0
+    PromptOnSecureDesktop=0
+  EnableLUA changes take effect after reboot.
 #>
 param(
     [ValidateSet('Apply', 'Status')]
@@ -10,12 +18,41 @@ param(
 )
 
 $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-$name = 'ConsentPromptBehaviorUser'
+$expected = [ordered]@{
+    EnableLUA                   = 0
+    ConsentPromptBehaviorAdmin  = 0
+    ConsentPromptBehaviorUser   = 0
+    PromptOnSecureDesktop       = 0
+}
+
+function Get-NextGpuUacValue {
+    param([string]$Name)
+    $item = Get-ItemProperty -LiteralPath $path -Name $Name -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return $null }
+    return $item.$Name
+}
+
+function Write-NextGpuUacStatus {
+    $failed = $false
+    foreach ($name in $expected.Keys) {
+        $value = Get-NextGpuUacValue -Name $name
+        $shown = if ($null -eq $value) { '(missing)' } else { "$value" }
+        $ok = ($null -ne $value) -and ([int]$value -eq [int]$expected[$name])
+        if (-not $ok) { $failed = $true }
+        $mark = if ($ok) { 'PASS' } else { 'FAIL' }
+        Write-Host ("{0}: {1}={2} (expected {3})" -f $mark, $name, $shown, $expected[$name])
+    }
+    if ($failed) {
+        Write-Host 'FAIL: rental UAC policy is not the working-host policy.'
+    }
+    else {
+        Write-Host 'PASS: rental UAC policy matches the working host. UAC is off.'
+    }
+    return -not $failed
+}
 
 if ($Action -eq 'Status') {
-    $v = (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue).$name
-    Write-Host ("ConsentPromptBehaviorUser={0}" -f $(if ($null -eq $v) { '(missing)' } else { $v }))
-    if ($v -eq 0) { Write-Host 'PASS: user UAC elevate disabled' } else { Write-Host 'FAIL: expected 0' }
+    [void](Write-NextGpuUacStatus)
     exit 0
 }
 
@@ -23,11 +60,19 @@ if ($Action -eq 'Status') {
 if (-not (Test-Path -LiteralPath $path)) {
     New-Item -Path $path | Out-Null
 }
-Set-ItemProperty -LiteralPath $path -Name $name -Value 0 -Type DWord -ErrorAction Stop
-$current = (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction Stop).$name
-if ($current -ne 0) {
-    Write-Error "ConsentPromptBehaviorUser is $current after apply; expected 0."
+
+$luaBefore = Get-NextGpuUacValue -Name 'EnableLUA'
+foreach ($name in $expected.Keys) {
+    Set-ItemProperty -LiteralPath $path -Name $name -Value ([int]$expected[$name]) -Type DWord -ErrorAction Stop
+}
+
+$ok = Write-NextGpuUacStatus
+if (-not $ok) {
+    Write-Error 'Rental UAC policy did not stick after apply.'
     exit 1
 }
-# PromptBehaviorAdmin: keep prompting admins (5 = prompt on secure desktop) — do not weaken Admin
-Write-Host 'Applied ConsentPromptBehaviorUser=0 (standard users cannot elevate via UAC prompt).'
+
+Write-Host 'Applied rental UAC policy: EnableLUA=0, ConsentPromptBehaviorAdmin=0, ConsentPromptBehaviorUser=0, PromptOnSecureDesktop=0.'
+if ($null -eq $luaBefore -or [int]$luaBefore -ne 0) {
+    Write-Host 'Reboot required: EnableLUA was on. UAC stays on until this machine restarts.'
+}

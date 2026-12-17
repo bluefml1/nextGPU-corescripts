@@ -46,6 +46,9 @@ public partial class VddVadPage : Page
             helpText: "VAC only: Speakers/Microphone (Steam Streaming Microphone) → 2 ch / 32-bit / 48000 Hz. Does not touch VB-Cable.");
         ActionPageTools.AddPowerShellButton(MicActionsPanel, "Restore Previous Recording Default",
             @"scripts\drivers\Set-ClientMicDefaultRecording.ps1", "-Restore", keepConsoleOpen: true);
+        ActionPageTools.AddPowerShellButton(MicActionsPanel, "Register Client Mic logon task",
+            @"scripts\tasks\Register-ClientMicLogonTask.ps1", keepConsoleOpen: true,
+            helpText: "Registers nextGPU-ClientMicLogon. At nextGPU logon it sets Steam Streaming Microphone as the default recording device and 2 ch / 32-bit / 48000 Hz. Register all tasks also creates this task.");
         AddOpenSoundSettingsButton(MicActionsPanel);
     }
 

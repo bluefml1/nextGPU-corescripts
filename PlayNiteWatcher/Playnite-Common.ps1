@@ -807,8 +807,9 @@ function Reset-PlayniteToVolumeRentalAcl {
 function Grant-PlayniteSteamUserAcl {
     <#
         Grant nextGPU-steam Modify on the Playnite tree so Desktop/Fullscreen UI can
-        write library/config without running as NextGPU-Admin. Keeps Users RX inherit
-        (renter nextGPU stays non-writer). Requires elevated session.
+        write library/config without running as NextGPU-Admin. Leaves existing Users
+        ACEs unchanged. Renter nextGPU stays blocked from write/delete through
+        NextGPURestricted. Requires elevated session.
     #>
     [CmdletBinding()]
     param(
@@ -847,15 +848,15 @@ function Grant-PlayniteSteamUserAcl {
         Add-LocalGroupMember -Group $aclGroup -Member $SteamUser -ErrorAction Stop
     }
 
-    Write-PlayniteRentalAccessLog ("Granting {0}:(OI)(CI)(M) and Users:(OI)(CI)(RX) on {1} (removing NextGPURestricted full deny)" -f $aclGroup, $normalized) 'INFO' $LogAction
+    Write-PlayniteRentalAccessLog ("Granting {0}:(OI)(CI)(M) on {1}; leaving Users unchanged (removing NextGPURestricted full deny)" -f $aclGroup, $normalized) 'INFO' $LogAction
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
         # Replace any full (N) deny on NextGPURestricted with an explicit Write/Delete deny so
         # nextGPU can still pass the launcher File.Exists check while remaining blocked from
         # modifying or deleting anything in the Playnite folder.
+        # Do not add or replace BUILTIN\Users. Existing Users ACEs stay as they are.
         & icacls.exe $normalized /remove:d NextGPURestricted /T /C /Q 2>&1 | Out-Null
-        & icacls.exe $normalized /grant 'BUILTIN\Users:(OI)(CI)(RX)' /T /C /Q 2>&1 | Out-Null
         & icacls.exe $normalized /deny 'NextGPURestricted:(OI)(CI)(W,DE,DC)' /T /C /Q 2>&1 | Out-Null
 
         # Allow NextGPUSteam Modify on the Playnite folder and everything under it.
@@ -889,7 +890,7 @@ function Grant-PlayniteSteamUserAcl {
         $ErrorActionPreference = $prevEap
     }
 
-    Write-PlayniteRentalAccessLog "Playnite ACL: $aclGroup Modify + Users RX granted; NextGPURestricted denied Write/Delete. $SteamUser is a member of $aclGroup." 'INFO' $LogAction
+    Write-PlayniteRentalAccessLog "Playnite ACL: $aclGroup Modify granted; NextGPURestricted denied Write/Delete; Users left unchanged. $SteamUser is a member of $aclGroup." 'INFO' $LogAction
     return $true
 }
 

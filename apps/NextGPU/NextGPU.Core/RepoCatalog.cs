@@ -44,6 +44,16 @@ public static class RepoCatalog
         },
         new()
         {
+            TaskName = "nextGPU-ClientMicLogon",
+            DisplayName = "Client Mic Logon",
+            Description = "Host Run script registers the task as NextGPU-Authority. At nextGPU logon: set Microphone (Steam Streaming Microphone) as the default recording device and apply 2 ch / 32-bit / 48000 Hz.",
+            IntervalSummary = "At nextGPU logon +10s",
+            RegisterScriptRelativePath = @"scripts\tasks\Register-ClientMicLogonTask.ps1",
+            ManualRunScriptRelativePath = @"scripts\drivers\Invoke-ClientMicLogonSetup.ps1",
+            StdoutLogFileName = "client-mic-logon.log"
+        },
+        new()
+        {
             TaskName = "nextGPU-PlayniteLogon",
             DisplayName = "Playnite Logon",
             Description = "At nextGPU logon: elevates Playnite.DesktopApp --startdesktop as NextGPU-Admin via NextGPUService.",
@@ -126,6 +136,7 @@ public static class RepoCatalog
         "sunshine-error.log",
         "network_copy.log",
         "session-folder-rules.log",
+        "client-mic-logon.log",
         "uninstall-nextgpu.log",
     ];
 

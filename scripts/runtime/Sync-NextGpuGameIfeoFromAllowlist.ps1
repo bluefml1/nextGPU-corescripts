@@ -254,6 +254,8 @@ function Get-NextGpuIfeoEntries {
     Get-ChildItem -LiteralPath $ifeoRoot -ErrorAction SilentlyContinue | ForEach-Object {
         try {
             $dbg = (Get-ItemProperty -LiteralPath $_.PSPath -Name Debugger -ErrorAction SilentlyContinue).Debugger
+            # SteamService.exe uses a path-filtered helper Debugger, not game elevate.
+            if ($_.PSChildName -ieq 'SteamService.exe') { continue }
             if ($dbg -and ($dbg -match 'NextGPU\.Launcher' -or $dbg -match '--play-elevated')) {
                 [void]$list.Add([pscustomobject]@{
                         Name     = $_.PSChildName
@@ -308,7 +310,15 @@ foreach ($e in $existing) {
     Write-Host ("  {0} => {1}" -f $e.Name, $e.Debugger)
 }
 
+$steamServiceIfeo = Join-Path $PSScriptRoot 'Register-NextGpuSteamServiceIfeo.ps1'
+$adminHelperIfeo = Join-Path $PSScriptRoot 'Register-NextGpuAdminHelperIfeo.ps1'
 if ($Status) {
+    if (Test-Path -LiteralPath $steamServiceIfeo) {
+        & $steamServiceIfeo -Status
+    }
+    if (Test-Path -LiteralPath $adminHelperIfeo) {
+        & $adminHelperIfeo -Status
+    }
     exit 0
 }
 
@@ -327,6 +337,12 @@ if ($Clear) {
         }
     }
     Write-Host "OK cleared $cleared NextGPU IFEO key(s)."
+    if (Test-Path -LiteralPath $steamServiceIfeo) {
+        & $steamServiceIfeo -Clear
+    }
+    if (Test-Path -LiteralPath $adminHelperIfeo) {
+        & $adminHelperIfeo -Clear
+    }
     exit 0
 }
 

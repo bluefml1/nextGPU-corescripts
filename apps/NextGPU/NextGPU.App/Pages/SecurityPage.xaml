@@ -8,7 +8,7 @@
                 <StackPanel>
                     <TextBlock Text="Host hardening" Style="{StaticResource SectionTitleText}"/>
                     <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,8,0,0"
-                               Text="Apply steps in order: 1 Host → 2 Steam → 3 App control → 4 Verify. Expand the setup guide on each tab, or open the full doc."/>
+                               Text="Apply steps in order: 1 Host → 2 Steam → Verify. Tab 3 App control is shown but unavailable. Expand the setup guide on each tab, or open the full doc."/>
                     <WrapPanel Margin="0,14,0,0">
                         <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
                                 BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,8,8">
@@ -45,7 +45,7 @@
                         <StackPanel>
                             <StackPanel x:Name="StatusGuideHost" Margin="0,0,0,12"/>
                             <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
-                                       Text="Overview only. Apply hardening in numbered tabs 1→4, then refresh chips. Arm Backup (SYSTEM always-on) before harden if RDP is your only access — Unregister after the host is confirmed OK."/>
+                                       Text="Overview only. Apply hardening in numbered tabs 1→4, then refresh chips."/>
                             <StackPanel x:Name="StatusPanel"/>
                         </StackPanel>
                     </Border>
@@ -57,7 +57,7 @@
                         <StackPanel>
                             <StackPanel x:Name="HostGuideHost" Margin="0,0,0,12"/>
                             <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
-                                       Text="Step 1 — Create accounts, install the launcher service, then lock Sunshine, paths, UAC, and secrets."/>
+                                       Text="Step 1 — Create accounts, install the launcher service, apply UAC, and hide setup accounts on the lock screen."/>
 
                             <TextBlock Text="1A — ACCOUNTS" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
                             <StackPanel x:Name="AccountsPanel" Margin="0,0,0,16"/>
@@ -66,7 +66,7 @@
                             <TextBlock x:Name="ServiceStatusText" FontSize="12" Margin="0,0,0,8" Text="Status: —"/>
                             <StackPanel x:Name="ServicePanel" Margin="0,0,0,16"/>
 
-                            <TextBlock Text="1C — SUNSHINE &amp; PATHS" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
+                            <TextBlock Text="1C — UAC &amp; LOCK SCREEN" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
                             <StackPanel x:Name="HostPanel"/>
                         </StackPanel>
                     </Border>
@@ -78,13 +78,40 @@
                         <StackPanel>
                             <StackPanel x:Name="SteamGuideHost" Margin="0,0,0,12"/>
                             <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
-                                       Text="Step 2 — nextGPU-steam, library ACL, session AppID, Steam start (no RDP deny)."/>
+                                       Text="Step 2 — nextGPU-steam, library ACL, Playnite ACL, session AppID, Steam start (no RDP deny)."/>
                             <StackPanel x:Name="SteamPanel"/>
+
+                            <Border Margin="0,16,0,0" Padding="14,12" CornerRadius="10"
+                                    Background="{StaticResource AccentSoftBrush}"
+                                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                <StackPanel>
+                                    <TextBlock Text="PLAYNITE ACL" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,6"/>
+                                    <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"
+                                               Text="NextGPUSteam gets Modify on the Playnite folder. NextGPURestricted is denied Write and Delete. Existing Users permissions stay unchanged."/>
+                                    <TextBlock x:Name="PlayniteAclTitle" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="PlayniteAclPath" Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                    <TextBlock x:Name="PlayniteAclDetail" Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontSize="12" TextWrapping="Wrap" FontFamily="Consolas"/>
+                                    <WrapPanel Margin="0,10,0,0">
+                                        <Button Content="2.2c Apply Playnite ACL" Style="{StaticResource PrimaryButton}"
+                                                Margin="0,0,10,8" Click="ApplyPlayniteAcl_Click"
+                                                ToolTip="Grant NextGPUSteam Modify and deny NextGPURestricted Write/Delete on the Playnite folder"/>
+                                        <Button Content="Refresh Playnite ACL" Style="{StaticResource GhostButton}"
+                                                Margin="0,0,10,8" Click="RefreshPlayniteAcl_Click"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="PlayniteAclHint" Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontSize="11" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </Border>
                 </TabItem>
 
-                <TabItem Header="3. App control" Style="{StaticResource PageTabItem}">
+                <TabItem Header="3. App control" Style="{StaticResource PageTabItem}"
+                         IsEnabled="False" Opacity="0.42"
+                         ToolTipService.ShowOnDisabled="True"
+                         ToolTip="App control is not available.">
                     <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
                             BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
                         <StackPanel>

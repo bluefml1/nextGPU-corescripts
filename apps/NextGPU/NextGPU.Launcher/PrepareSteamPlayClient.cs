@@ -8,7 +8,7 @@ using System.Windows.Forms;
 namespace NextGPU.Launcher;
 
 /// <summary>
-/// Case 1/2: overlay → ensure-game-prereqs → launch-as-steam-user (steam -applaunch).
+/// Case 1/2: short ensure-game-prereqs → launch-as-steam-user (steam -applaunch). No play overlay.
 /// </summary>
 internal static class PrepareSteamPlayClient
 {
@@ -157,7 +157,7 @@ internal static class PrepareSteamPlayClient
         steamCwd = "";
         installDir = "";
         appId = 0;
-        showOverlay = true;
+        showOverlay = false;
         error = null;
 
         for (int i = 0; i < args.Length; i++)

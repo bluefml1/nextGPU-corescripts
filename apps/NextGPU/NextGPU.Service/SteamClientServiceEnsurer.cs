@@ -12,16 +12,13 @@ namespace NextGPU.Service;
 public static class SteamClientServiceEnsurer
 {
     private const string ServiceName = "Steam Client Service";
-    private const string SteamBinServiceExe = @"C:\Program Files (x86)\Steam\bin\steamservice.exe";
-    private const string CommonSteamServiceExe = @"C:\Program Files (x86)\Common Files\Steam\SteamService.exe";
+    internal const string SteamBinServiceExe = @"C:\Program Files (x86)\Steam\bin\steamservice.exe";
+    internal const string CommonSteamServiceExe = @"C:\Program Files (x86)\Common Files\Steam\SteamService.exe";
 
-    public static void EnsureReady(ILogger log, bool quickCheck = false)
+    public static void EnsureReady(ILogger log)
     {
         try
         {
-            if (quickCheck && IsServiceRunning())
-                return;
-
             bool hasBin = File.Exists(SteamBinServiceExe);
             bool hasCommon = File.Exists(CommonSteamServiceExe);
             if (!hasBin && !hasCommon)
@@ -31,7 +28,17 @@ public static class SteamClientServiceEnsurer
             }
 
             bool serviceExists = ServiceExists();
+            bool running = IsServiceRunning();
             bool binaryOutOfDate = hasBin && (!hasCommon || FilesDiffer(SteamBinServiceExe, CommonSteamServiceExe));
+
+            // Cheap path: already Running and the client copy matches the service image.
+            if (serviceExists && running && !binaryOutOfDate)
+            {
+                log.LogInformation(
+                    "{Service} already current and Running; skip repair.",
+                    ServiceName);
+                return;
+            }
 
             if (!serviceExists || binaryOutOfDate)
             {
@@ -40,7 +47,10 @@ public static class SteamClientServiceEnsurer
                     log.LogInformation(
                         "Repairing Steam Client Service (exists={Exists}, outOfDate={OutOfDate}) via {Exe} /install",
                         serviceExists, binaryOutOfDate, SteamBinServiceExe);
-                    RunHidden(SteamBinServiceExe, "/install", 30_000, log);
+                    using (SteamServiceIfeo.TrySuspendBinDebugger(log))
+                    {
+                        RunHidden(SteamBinServiceExe, "/install", 30_000, log);
+                    }
                 }
             }
 

@@ -10,6 +10,7 @@ namespace NextGPU.Service;
 public sealed class GamePrereqService
 {
     private const int DefaultStepTimeoutMs = 30 * 60 * 1000;
+    private const int PublisherStepTimeoutMs = 8 * 60 * 1000;
 
     private readonly ILogger<GamePrereqService> _log;
     private readonly ElevatedLauncher _elevatedLauncher;
@@ -57,85 +58,15 @@ public sealed class GamePrereqService
                     return new PipeResponse { Version = 1, Ok = false, Error = "install dir not allowlisted / not under Steam library" };
                 }
 
-                List<GamePrereqStep> steps = GamePrereqDiscovery.Discover(dir, _log);
-                status.Log("INFO", $"Discovered {steps.Count} Admin-predicted step(s) under {dir}");
-                status.Write(new GamePrereqStatusDto
-                {
-                    Phase = "running",
-                    AppId = appId > 0 ? appId : null,
-                    InstallDir = dir,
-                    Index = 0,
-                    Total = steps.Count,
-                    Message = "starting"
-                });
-
-                int index = 0;
-                foreach (GamePrereqStep step in steps)
-                {
-                    index++;
-                    status.Write(new GamePrereqStatusDto
-                    {
-                        Phase = "running",
-                        AppId = appId > 0 ? appId : null,
-                        InstallDir = dir,
-                        Index = index,
-                        Total = steps.Count,
-                        Current = step.Name,
-                        Message = step.Kind == GamePrereqKind.CopyFiles ? "copy files" : step.ProcessPath
-                    });
-
-                    try
-                    {
-                        if (step.Kind == GamePrereqKind.CopyFiles)
-                        {
-                            RunCopyFiles(step, status);
-                            continue;
-                        }
-
-                        if (step.Kind == GamePrereqKind.Registry)
-                        {
-                            RunRegistryEntries(step, status);
-                            continue;
-                        }
-
-                        if (IsRunKeySatisfied(step))
-                        {
-                            status.Log("INFO", $"Skip (run key present): {step.Name}");
-                            continue;
-                        }
-
-                        if (!File.Exists(step.ProcessPath) &&
-                            !step.ProcessPath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
-                        {
-                            status.Log("WARN", $"Missing process, skip: {step.ProcessPath}");
-                            continue;
-                        }
-
-                        status.Log("INFO", $"Run Admin: {step.Name} => {step.ProcessPath} {step.Arguments}");
-                        if (!RunElevatedAndWait(step, status))
-                        {
-                            status.Log("WARN", $"Step failed (fail-open): {step.Name}");
-                            continue;
-                        }
-
-                        TrySetRunKeys(step, status);
-                    }
-                    catch (Exception ex)
-                    {
-                        status.Log("ERROR", $"Step '{step.Name}' exception (fail-open): {ex.Message}");
-                    }
-                }
-
+                // Steam Client Service owns installscript. Ensure only confirms the allowlisted folder.
+                status.Log("INFO", $"Ensure ready appId={appId} dir={dir}; installscript left to Steam Client Service");
                 status.Write(new GamePrereqStatusDto
                 {
                     Phase = "done",
                     AppId = appId > 0 ? appId : null,
                     InstallDir = dir,
-                    Index = steps.Count,
-                    Total = steps.Count,
-                    Message = "complete"
+                    Message = "Steam Client Service ready"
                 });
-                status.Log("INFO", "Ensure complete (fail-open)");
                 return new PipeResponse { Version = 1, Ok = true };
             }
             catch (Exception ex)
@@ -332,10 +263,9 @@ public sealed class GamePrereqService
             cwd = Path.GetDirectoryName(step.ProcessPath) ?? "";
         }
 
-        // Silent/CLI tools (regsvr32, msiexec, /s, /quiet, /silent) exit quickly and do not
-        // need an interactive GUI desktop — run directly as LocalSystem so they never trip
-        // NextGPU.Launcher's 1500ms GUI settle check.
-        if (IsHeadlessSilentStep(exe, args))
+        // Only true common Admin redists with silent flags run as LocalSystem (Session 0).
+        // Publisher installers with /s must never take this path (they hang without a desktop).
+        if (GamePrereqDiscovery.IsCommonAdminRedist(exe) && IsHeadlessSilentStep(exe, args))
         {
             return RunLocalSystemAndWait(exe, args, cwd, step.Name, status);
         }
@@ -360,10 +290,14 @@ public sealed class GamePrereqService
         try
         {
             using var proc = Process.GetProcessById((int)result.Pid);
-            if (!proc.WaitForExit(DefaultStepTimeoutMs))
+            bool publisher = !GamePrereqDiscovery.IsCommonAdminRedist(step.ProcessPath);
+            int timeoutMs = publisher ? PublisherStepTimeoutMs : DefaultStepTimeoutMs;
+            if (!proc.WaitForExit(timeoutMs))
             {
                 status.Log("WARN", $"Timeout waiting for PID {result.Pid} ({step.Name})");
-                return false;
+                // Publisher installers can keep a launcher process. Steam must not retry
+                // the same Admin EXE as nextGPU-steam, so treat a started process as done.
+                return publisher;
             }
 
             status.Log("INFO", $"Process exited pid={result.Pid} code={SafeExitCode(proc)}");
@@ -460,7 +394,15 @@ public sealed class GamePrereqService
         }
 
         if (!string.IsNullOrWhiteSpace(step.HasRunKey))
-            return RegistryRunValueSatisfied(step.HasRunKey!, step.Name);
+        {
+            if (RegistryRunValueSatisfied(step.HasRunKey!, step.Name))
+                return true;
+            // Some Steam builds / manual fixes write a literal "HasRunKey"=1 under the same path.
+            if (!string.Equals(step.Name, "HasRunKey", StringComparison.OrdinalIgnoreCase) &&
+                RegistryRunValueSatisfied(step.HasRunKey!, "HasRunKey"))
+                return true;
+            return false;
+        }
 
         return false;
     }
@@ -479,6 +421,12 @@ public sealed class GamePrereqService
             {
                 EnsureRegistryRunValue(step.HasRunKey!, step.Name);
                 status.Log("INFO", $"Set HasRunKey {step.HasRunKey}\\{step.Name}=1");
+                // Also write Steam-conventional value so client SharedDepots checks skip elevate.
+                if (!string.Equals(step.Name, "HasRunKey", StringComparison.OrdinalIgnoreCase))
+                {
+                    EnsureRegistryRunValue(step.HasRunKey!, "HasRunKey");
+                    status.Log("INFO", $"Set HasRunKey {step.HasRunKey}\\HasRunKey=1");
+                }
             }
         }
         catch (Exception ex)

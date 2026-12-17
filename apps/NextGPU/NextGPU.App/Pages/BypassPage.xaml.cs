@@ -70,28 +70,12 @@ public partial class BypassPage : Page
         SetupPanel.Children.Clear();
 
         ActionPageTools.AddNavigateButton(SetupPanel, "Open Security page",
-            "Steam user ACL, IFEO, AppLocker, and verify live on Security.",
+            "Steam user ACL, IFEO, and verify live on Security.",
             () =>
             {
                 if (Application.Current.MainWindow is MainWindow mw)
                     mw.NavigateTo(new SecurityPage());
             });
-
-        ActionPageTools.AddPrimaryPowerShellButton(SetupPanel, "Grant ACL NextGPU-Admin for Steam",
-            @"scripts\runtime\Grant-SteamLibraryAdminAcl.ps1", keepConsoleOpen: true,
-            helpText: "Full apply: Admin Full Control on each game (children inherit); DENY delete on the game folder only (cannot remove install dir); deny create ON common only; Modify downloading/temp. Remove Admin from NextGPURestricted.");
-
-        ActionPageTools.AddPowerShellButton(SetupPanel, "Update ACL for new games",
-            @"scripts\runtime\Grant-SteamLibraryAdminAcl.ps1", keepConsoleOpen: true,
-            helpText: "After imaging or installing a new Steam title under steamapps\\common, re-run grant so that folder gets Full Control (common create-deny stays on common only). Safe to run anytime (idempotent re-scan of all current games).");
-
-        ActionPageTools.AddPowerShellButton(SetupPanel, "Steam ACL Status",
-            @"scripts\runtime\Grant-SteamLibraryAdminAcl.ps1", "-StatusOnly", keepConsoleOpen: true,
-            helpText: "Show resolved Steam library roots and current NextGPU-Admin ACL status without making changes.");
-
-        ActionPageTools.AddPowerShellButton(SetupPanel, "Revoke ACL NextGPU-Admin for Steam",
-            @"scripts\runtime\Grant-SteamLibraryAdminAcl.ps1", "-Revoke", keepConsoleOpen: true,
-            helpText: "Remove NextGPU-Admin Steam library ACEs (deny/grant) from all resolved libraries. Does not change Users or NextGPURestricted.");
     }
 
     // -----------------------------------------------------------------------

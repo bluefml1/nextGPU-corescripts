@@ -23,7 +23,7 @@ NextGPU App → **VDD-VAD**:
 |-----|---------|
 | Display (VDD) | Install VDD/VAD, Verify VDD |
 | Audio (VAD) | Install / Fallback, Verify VAD |
-| Client Mic | Install Steam Streaming Mic, Verify, Set/Restore default recording, Open Sound settings |
+| Client Mic | Install Steam Streaming Mic, Verify, Set/Restore default recording, Register Client Mic logon task, Open Sound settings |
 
 Dashboard shows a **ClientMic** chip next to VDD/VAD.
 
@@ -35,9 +35,11 @@ Dashboard shows a **ClientMic** chip next to VDD/VAD.
 
 ## Session automation
 
-- `startSession.ps1` starts default-recording update **in the background** (must not block Moonlight’s ~15s session prep).
+- `nextGPU-ClientMicLogon` runs `Invoke-ClientMicLogonSetup.ps1` 10 seconds after **nextGPU** logs on. It sets the default recording device to Steam Streaming Microphone and the shared format to 2 ch / 32-bit / 48000 Hz. Register it with `scripts/tasks/Register-ClientMicLogonTask.ps1` or **Register all tasks**.
+- `startSession.ps1` starts the same default-recording update **in the background** (must not block Moonlight’s ~15s session prep).
 - `endSession.ps1` restores the previous default the same way (non-blocking).
 - State file: `%ProgramData%\nextGPU\client-mic-default-recording.json`.
+- Logon log: `%ProgramData%\nextGPU\logs\client-mic-logon.log` and `logs\client-mic-logon.log`.
 
 ## Scripts
 
@@ -46,6 +48,8 @@ Dashboard shows a **ClientMic** chip next to VDD/VAD.
 | `scripts/drivers/Install-SteamStreamingMic.ps1` | Install/verify drivers |
 | `scripts/drivers/Test-SteamStreamingMic.ps1` | JSON verify for App UI |
 | `scripts/drivers/Set-ClientMicDefaultRecording.ps1` | Set or `-Restore` default capture |
+| `scripts/drivers/Invoke-ClientMicLogonSetup.ps1` | Logon retry wrapper for the default capture setup |
+| `scripts/tasks/Register-ClientMicLogonTask.ps1` | Register `nextGPU-ClientMicLogon` |
 | `scripts/drivers/Test-VddVadHostStatus.ps1` | JSON verify for VDD/VAD tabs |
 
 ## Smoke test

@@ -25,7 +25,7 @@ public partial class TaskSchedulerPage : Page
             "Register all tasks",
             RepoCatalog.TaskSchedulerOrchestratorRelativePath,
             keepConsoleOpen: true,
-            helpText: "Runs scripts/tasks/TaskScheduler.ps1 — registers heartbeat, auto-repair, NVIDIA logon, EndSession, EndSession recovery (startup), auto game launch, and Playnite logon when available.");
+            helpText: "Runs scripts/tasks/TaskScheduler.ps1 — registers heartbeat, auto-repair, NVIDIA logon, Client Mic logon, EndSession, EndSession recovery (startup), auto game launch, and Playnite logon when available.");
 
         ActionPageTools.AddPowerShellButton(RegisterPanel,
             "Start NVIDIA now",
@@ -210,7 +210,7 @@ public partial class TaskSchedulerPage : Page
 
         if (!string.IsNullOrWhiteSpace(task.ManualRunScriptRelativePath))
         {
-            var startBtn = new Button { Content = "Start NVIDIA", Padding = new Thickness(10, 6, 10, 6), Style = secondary, Margin = new Thickness(0, 0, 6, 6) };
+            var startBtn = new Button { Content = "Run script", Padding = new Thickness(10, 6, 10, 6), Style = secondary, Margin = new Thickness(0, 0, 6, 6) };
             var scriptPath = task.ManualRunScriptRelativePath;
             startBtn.Click += (_, _) =>
             {
@@ -220,7 +220,8 @@ public partial class TaskSchedulerPage : Page
                     return;
                 }
 
-                var result = App.Session.Scripts.RunPowerShellRelative(scriptPath, "", elevated: false, keepConsoleOpen: true);
+                var elevate = string.Equals(task.TaskName, "nextGPU-ClientMicLogon", StringComparison.OrdinalIgnoreCase);
+                var result = App.Session.Scripts.RunPowerShellRelative(scriptPath, "", elevated: elevate, keepConsoleOpen: true);
                 MessageBox.Show(result.Message, result.Success ? "NextGPU" : "NextGPU — error",
                     MessageBoxButton.OK, result.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
             };

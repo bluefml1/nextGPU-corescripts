@@ -37,9 +37,17 @@ Add-VCheck 'user:nextGPU-steam' ($null -ne $steamUser) $(if ($steamUser) { 'pres
 $admincred = Join-Path $env:ProgramData 'nextGPU\admincred.dat'
 Add-VCheck 'secret:admincred' (Test-Path -LiteralPath $admincred) $admincred
 
-# UAC
-$uac = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name ConsentPromptBehaviorUser -ErrorAction SilentlyContinue).ConsentPromptBehaviorUser
-Add-VCheck 'uac:ConsentPromptBehaviorUser' ($uac -eq 0) "value=$uac"
+# UAC: same four values as the working host. EnableLUA=0 means UAC is off.
+$uacKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$uac = Get-ItemProperty -LiteralPath $uacKey -ErrorAction SilentlyContinue
+$lua = if ($uac) { $uac.EnableLUA } else { $null }
+$adminPrompt = if ($uac) { $uac.ConsentPromptBehaviorAdmin } else { $null }
+$userPrompt = if ($uac) { $uac.ConsentPromptBehaviorUser } else { $null }
+$secureDesktop = if ($uac) { $uac.PromptOnSecureDesktop } else { $null }
+Add-VCheck 'uac:EnableLUA' ($lua -eq 0) "value=$lua"
+Add-VCheck 'uac:ConsentPromptBehaviorAdmin' ($adminPrompt -eq 0) "value=$adminPrompt"
+Add-VCheck 'uac:ConsentPromptBehaviorUser' ($userPrompt -eq 0) "value=$userPrompt"
+Add-VCheck 'uac:PromptOnSecureDesktop' ($secureDesktop -eq 0) "value=$secureDesktop"
 
 # Steam library roots fingerprint
 $roots = @()

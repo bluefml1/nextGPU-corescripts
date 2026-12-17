@@ -144,6 +144,13 @@ internal static class LaunchPathUtil
         return false;
     }
 
+    public static string? ResolveFinalTarget(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        return TryResolveFinalTarget(NormalizePath(path));
+    }
+
     private static string? TryResolveFinalTarget(string fullPath)
     {
         try

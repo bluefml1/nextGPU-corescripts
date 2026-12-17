@@ -4,9 +4,9 @@
 .SYNOPSIS
   Apply the Playnite ACL used by nextGPU-steam.
 .DESCRIPTION
-  Grants NextGPUSteam Modify on the Playnite tree, keeps BUILTIN\Users read/execute,
-  and denies NextGPURestricted Write/Delete so nextGPU cannot change the folder.
-  nextGPU-steam receives Modify through membership in NextGPUSteam.
+  Grants NextGPUSteam Modify on the Playnite tree and denies NextGPURestricted
+  Write/Delete so nextGPU cannot change the folder. Existing Users ACEs are left
+  unchanged. nextGPU-steam receives Modify through membership in NextGPUSteam.
 #>
 param(
     [string]$InstallDir = ''

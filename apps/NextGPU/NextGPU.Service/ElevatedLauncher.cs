@@ -44,6 +44,7 @@ public sealed class ElevatedLauncher
             // Clear NextGPU IFEO Debugger while Admin CreateProcessWithLogonW runs,
             // otherwise Debugger → --play-elevated → elevate loops on the same EXE.
             using IfeoDebuggerSuspend? ifeoSuspend = IfeoDebuggerSuspend.TrySuspend(_log, app.Exe);
+            using IDisposable? helperSuspend = AdminHelperIfeo.TrySuspendFilter(_log, app.Exe);
 
             return LaunchViaSessionBroker(
                 app,

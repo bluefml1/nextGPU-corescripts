@@ -5,7 +5,9 @@ using System.Security.Principal;
 using System.ServiceModel;
 using System.Text;
 using System.Text.Json;
+using System.Windows.Forms;
 using System.Xml;
+using Microsoft.Win32;
 
 namespace NextGPU.Launcher;
 
@@ -61,6 +63,31 @@ internal static class Program
             {
                 exitCode = PrepareSteamPlayClient.Run(args.Skip(1).ToArray());
                 return exitCode;
+            }
+
+            if (args.Length > 0 &&
+                string.Equals(args[0], "--ensure-steam-client-service", StringComparison.OrdinalIgnoreCase))
+            {
+                // IFEO appends the original SteamService.exe path and args after this flag.
+                exitCode = EnsureSteamClientServiceClient.Run(args.Skip(1).ToArray());
+                return exitCode;
+            }
+
+            if (args.Length > 0 &&
+                string.Equals(args[0], "--ensure-admin-helper", StringComparison.OrdinalIgnoreCase))
+            {
+                // IFEO appends the original helper path and args after this flag.
+                exitCode = EnsureAdminHelperClient.Run(args.Skip(1).ToArray());
+                return exitCode;
+            }
+
+            if (args.Length > 0 &&
+                string.Equals(args[0], "--prereq-overlay", StringComparison.OrdinalIgnoreCase))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new PrereqOverlayForm());
+                return 0;
             }
 
             if (args.Length > 0 &&
@@ -571,14 +598,16 @@ internal static class Program
         uint createFlags = Native.NORMAL_PRIORITY_CLASS;
         try
         {
-            envBlock = BuildLogonEnvironment(out string tempDir);
+            envBlock = BuildLogonEnvironment(userName, out string tempDir, out string profileDir);
             createFlags |= Native.CREATE_UNICODE_ENVIRONMENT;
-            Log($"CreateProcessWithLogonW env TEMP={tempDir} extract={Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "nextGPU", "bundle-cache")}");
+            Log($"CreateProcessWithLogonW env USERPROFILE={profileDir} APPDATA={Path.Combine(profileDir, "AppData", "Roaming")} LOCALAPPDATA={Path.Combine(profileDir, "AppData", "Local")} TEMP={tempDir} extract={Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "nextGPU", "bundle-cache")}");
         }
         catch (Exception ex)
         {
-            envBlock = IntPtr.Zero;
-            Log($"CreateProcessWithLogonW environment fallback: {ex.Message}");
+            error = $"CreateProcessWithLogonW environment failed: {ex.Message}";
+            Log($"FAIL: {error}");
+            Console.Error.WriteLine(error);
+            return false;
         }
 
         bool ok;
@@ -641,7 +670,7 @@ internal static class Program
         return true;
     }
 
-    private static IntPtr BuildLogonEnvironment(out string tempDir)
+    private static IntPtr BuildLogonEnvironment(string userName, out string tempDir, out string profileDir)
     {
         string bundleCache = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
@@ -658,6 +687,20 @@ internal static class Program
             tempDir = bundleCache;
         }
 
+        // The service starts this launcher with the system profile environment.
+        // CreateProcessWithLogonW keeps that block unless these paths are replaced
+        // with the account that is about to run Steam or the game.
+        profileDir = ResolveLogonProfileDirectory(userName);
+        string roaming = Path.Combine(profileDir, "AppData", "Roaming");
+        string local = Path.Combine(profileDir, "AppData", "Local");
+        string? profileRoot = Path.GetPathRoot(profileDir);
+        string homeDrive = string.IsNullOrEmpty(profileRoot) ? "C:" : profileRoot.TrimEnd('\\');
+        string homePath = profileDir.Length > homeDrive.Length
+            ? profileDir[homeDrive.Length..]
+            : "\\";
+        if (!homePath.StartsWith('\\'))
+            homePath = "\\" + homePath;
+
         var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
         {
@@ -667,6 +710,13 @@ internal static class Program
             vars[key] = entry.Value?.ToString() ?? "";
         }
 
+        vars["USERPROFILE"] = profileDir;
+        vars["APPDATA"] = roaming;
+        vars["LOCALAPPDATA"] = local;
+        vars["HOMEDRIVE"] = homeDrive;
+        vars["HOMEPATH"] = homePath;
+        vars["USERNAME"] = userName;
+        vars["USERDOMAIN"] = Environment.MachineName;
         vars["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = bundleCache;
         vars["TEMP"] = tempDir;
         vars["TMP"] = tempDir;
@@ -676,6 +726,46 @@ internal static class Program
             sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
         sb.Append('\0');
         return Marshal.StringToHGlobalUni(sb.ToString());
+    }
+
+    private static string ResolveLogonProfileDirectory(string userName)
+    {
+        if (string.IsNullOrWhiteSpace(userName))
+            throw new InvalidOperationException("logon user is empty");
+
+        string? sid = null;
+        try
+        {
+            var account = new NTAccount(".", userName);
+            sid = ((SecurityIdentifier)account.Translate(typeof(SecurityIdentifier))).Value;
+        }
+        catch (Exception ex)
+        {
+            Log($"Profile SID lookup failed for {userName}: {ex.Message}");
+        }
+
+        if (!string.IsNullOrEmpty(sid))
+        {
+            try
+            {
+                using RegistryKey? key = Registry.LocalMachine.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid);
+                string? image = key?.GetValue("ProfileImagePath") as string;
+                if (!string.IsNullOrWhiteSpace(image))
+                {
+                    string expanded = Environment.ExpandEnvironmentVariables(image.Trim()).TrimEnd('\\');
+                    if (!string.IsNullOrWhiteSpace(expanded))
+                        return expanded;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"ProfileList lookup failed for {userName}: {ex.Message}");
+            }
+        }
+
+        string systemDrive = Environment.GetEnvironmentVariable("SystemDrive") ?? "C:";
+        return Path.Combine(systemDrive, "Users", userName);
     }
 
     private static bool LaunchViaCreateProcess(

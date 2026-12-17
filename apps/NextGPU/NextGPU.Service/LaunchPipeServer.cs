@@ -30,6 +30,8 @@ public sealed class LaunchPipeServer : IDisposable
     private readonly ElevatedLauncher _elevatedLauncher;
     private readonly LaunchCompanionService _companionService;
     private readonly GamePrereqService _gamePrereqService;
+    private readonly SteamInstallScriptForwarder _installScript;
+    private readonly PlayPrivilegeHandoff _playHandoff;
     /// <summary>
     /// Elevate-only dedup. Keyed separately from steam-user launches so
     /// steam.exe PID for AppID N is never returned to IFEO game elevate.
@@ -48,7 +50,9 @@ public sealed class LaunchPipeServer : IDisposable
         SessionLauncher sessionLauncher,
         ElevatedLauncher elevatedLauncher,
         LaunchCompanionService companionService,
-        GamePrereqService gamePrereqService)
+        GamePrereqService gamePrereqService,
+        SteamInstallScriptForwarder installScript,
+        PlayPrivilegeHandoff playHandoff)
     {
         _log = log;
         _allowlistService = allowlistService;
@@ -57,6 +61,8 @@ public sealed class LaunchPipeServer : IDisposable
         _elevatedLauncher = elevatedLauncher;
         _companionService = companionService;
         _gamePrereqService = gamePrereqService;
+        _installScript = installScript;
+        _playHandoff = playHandoff;
         _dedupCleanup = new Timer(_ => CleanupDedup(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
@@ -239,6 +245,12 @@ public sealed class LaunchPipeServer : IDisposable
         if (string.Equals(request.Op, "ensure-game-prereqs", StringComparison.OrdinalIgnoreCase))
             return HandleEnsureGamePrereqs(request, caller);
 
+        if (string.Equals(request.Op, "ensure-steam-client-service", StringComparison.OrdinalIgnoreCase))
+            return HandleEnsureSteamClientService(request, caller);
+
+        if (string.Equals(request.Op, "ensure-admin-helper", StringComparison.OrdinalIgnoreCase))
+            return HandleEnsureAdminHelper(request, caller);
+
         if (request.Op == "launch" ||
             request.Op == "launch-elevated" ||
             request.Op == "launch-as-steam-user")
@@ -291,7 +303,89 @@ public sealed class LaunchPipeServer : IDisposable
         _log.LogInformation(
             "ensure-game-prereqs from {Caller} appId={AppId} installDir={Dir}",
             caller.Name, appId, installDir ?? "(resolve)");
+        // Repair Steam Client Service before Play. Ensure itself does not run installscript.
+        SteamClientServiceEnsurer.EnsureReady(_log);
+        if (InterventionPolicy.Enabled)
+            _playHandoff.NotePlay(appId, installDir, null, null);
         return _gamePrereqService.Ensure(appId, installDir);
+    }
+
+    private PipeResponse HandleEnsureAdminHelper(PipeRequest request, CallerAuth caller)
+    {
+        if (!caller.IsPrivileged && !IsSteamUserCaller(caller))
+        {
+            _log.LogWarning("Denied ensure-admin-helper from {Caller}", caller.Name);
+            return new PipeResponse
+            {
+                Version = 1,
+                Ok = false,
+                Error = "ensure-admin-helper is limited to nextGPU-steam or privileged callers"
+            };
+        }
+
+        string exe = (request.Exe ?? "").Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(exe) ||
+            !AdminHelperIfeo.IsAllowedHelperPath(exe, _allowlistService))
+        {
+            _log.LogWarning(
+                "Denied ensure-admin-helper path from {Caller}: {Exe}",
+                caller.Name, exe);
+            return new PipeResponse
+            {
+                Version = 1,
+                Ok = true,
+                Error = "ensure-admin-helper path is not an allowed Admin helper"
+            };
+        }
+
+        _log.LogInformation(
+            "ensure-admin-helper from {Caller} exe={Exe} parent={Parent}",
+            caller.Name, exe, request.ParentPid ?? 0);
+        if (!InterventionPolicy.Enabled)
+        {
+            return new PipeResponse
+            {
+                Version = 1,
+                Ok = false,
+                ExitCode = 1,
+                Error = "admin helper intercept is disabled"
+            };
+        }
+
+        return _playHandoff.HandleAdminHelper(exe, request.Args ?? "", request.ParentPid ?? 0);
+    }
+
+    private PipeResponse HandleEnsureSteamClientService(PipeRequest request, CallerAuth caller)
+    {
+        if (!caller.IsPrivileged && !IsSteamUserCaller(caller))
+        {
+            _log.LogWarning(
+                "Denied ensure-steam-client-service from {Caller}",
+                caller.Name);
+            return new PipeResponse
+            {
+                Version = 1,
+                Ok = false,
+                ExitCode = 1,
+                Error = "ensure-steam-client-service is limited to nextGPU-steam or privileged callers"
+            };
+        }
+
+        _log.LogInformation(
+            "ensure-steam-client-service from {Caller} args={Args}",
+            caller.Name, request.Args ?? "");
+        if (!InterventionPolicy.Enabled)
+            return _installScript.ForwardOnly(request.Args);
+
+        return _installScript.Handle(request.Args);
+    }
+
+    private static bool IsSteamUserCaller(CallerAuth caller)
+    {
+        string name = caller.Name ?? "";
+        int slash = name.LastIndexOf('\\');
+        string leaf = slash >= 0 ? name[(slash + 1)..] : name;
+        return leaf.Equals("nextGPU-steam", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsSteamExePath(string? exe)
@@ -399,7 +493,20 @@ public sealed class LaunchPipeServer : IDisposable
 
             if (IsSteamExePath(app.Exe))
             {
-                SteamClientServiceEnsurer.EnsureReady(_log, quickCheck: true);
+                SteamClientServiceEnsurer.EnsureReady(_log);
+                if (InterventionPolicy.Enabled)
+                {
+                    string? helperDir = app.WorkingDir;
+                    if (appId != 0)
+                    {
+                        ResolvedApp? mapped = _allowlistService.Map(appId);
+                        if (mapped != null && !string.IsNullOrWhiteSpace(mapped.WorkingDir))
+                            helperDir = mapped.WorkingDir;
+                    }
+                    List<string> helpers = AdminHelperIfeo.EnsureForInstallDir(helperDir, appId, _allowlistService, _log);
+                    _playHandoff.NotePlay(appId, helperDir, app.Args, app.Exe);
+                    _playHandoff.RememberRegisteredHelpers(helpers);
+                }
                 TryShowSessionLaunchNotification("Game Launcher", "Game is launching, please wait...");
             }
 
@@ -768,6 +875,7 @@ public sealed class PipeRequest
     public string? Args { get; set; }
     public string? WorkingDir { get; set; }
     public string? InstallDir { get; set; }
+    public int? ParentPid { get; set; }
 }
 
 public sealed class PipeResponse
@@ -775,5 +883,6 @@ public sealed class PipeResponse
     public int Version { get; set; } = 1;
     public bool Ok { get; set; }
     public uint Pid { get; set; }
+    public int? ExitCode { get; set; }
     public string? Error { get; set; }
 }

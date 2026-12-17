@@ -228,6 +228,10 @@ if (-not $script:RunEndSessionRecovery) {
 
 # --- EndSession recovery path (pending flag present) ---
 $script:RecoveryPath = 'endsession-recovery'
+if (Get-Command Clear-NextGpuEndSessionReady -ErrorAction SilentlyContinue) {
+    Clear-NextGpuEndSessionReady
+    Write-RecoverLog 'Cleared EndSession ready mark while recovery is incomplete.'
+}
 $pendingUsers = @(Get-NextGpuEndSessionPendingUsers)
 Write-NextGpuStatusLog -Event 'BOOT_RECOVERY' -Data @{ users = ($pendingUsers -join ',') }
 if ($pendingUsers.Count -eq 0) {
@@ -545,6 +549,15 @@ foreach ($user in $pendingUsers) {
 if ($allOk) {
     Clear-NextGpuEndSessionPendingFlag
     Write-RecoverLog "SUCCESS: recovery complete; pending flag cleared."
+    if (Get-Command Set-NextGpuEndSessionReady -ErrorAction SilentlyContinue) {
+        try {
+            Set-NextGpuEndSessionReady
+            Write-RecoverLog 'EndSession ready mark set after recovery.'
+        }
+        catch {
+            Write-RecoverLog "WARN: could not write EndSession ready mark: $($_.Exception.Message)"
+        }
+    }
     Write-RecoverLog "Publishing online after successful EndSession recovery..."
     if (Publish-OnlineAtStartup) {
         Write-RecoverLog "SUCCESS: Publish-OnlineAtStartup completed."

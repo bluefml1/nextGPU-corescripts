@@ -25,7 +25,7 @@ The main product flow is:
 5. It registers scheduled tasks, including:
    - `nextGPU-Heartbeat` (every 5 minutes)
    - `nextGPU-AutoRepair` (every 1 minute)
-   - `EndSession`, `nextGPU-EndSessionRecoveryStartup`, `auto game launch`, `nextGPU-NvidiaLogon`
+   - `EndSession`, `nextGPU-EndSessionRecoveryStartup`, `auto game launch`, `nextGPU-NvidiaLogon`, `nextGPU-ClientMicLogon`
 6. It applies the nextGPU wallpaper policy, optionally renames the chosen admin account to `NextGPU-Authority`, creates a standard `nextGPU` user (group `NextGPURestricted`), registers desktop-cleanup and Clean Session tasks, locks shutdown, reports `online`, builds the NextGPU app if the .NET 8 SDK is present, and asks for a reboot.
 
 Most other scripts are helpers for that flow or maintenance tools after setup.
