@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Import allowlisted desktop apps into Playnite (headless via Everything, or manual Playnite scan).
@@ -22,6 +22,7 @@ param(
     [switch]$NoPrompt,
     [switch]$Headless,
     [switch]$SkipEverythingInstall,
+    [switch]$IncludeSystemDrive,
     [ValidateSet('Prompt', 'PickPath', 'PickFolder', 'AllDrives', 'Default')]
     [string]$DesktopImportScanMode = "Prompt"
 )
@@ -91,6 +92,7 @@ function Invoke-PlayniteDesktopAppImport {
             -ScanPath $ScanPath `
             -PickerInitialDirectory (Split-Path -Path $installDir -Parent) `
             -RepoRoot $script:ModuleRoot `
+            -IncludeSystemDrive:$IncludeSystemDrive `
             -LogAction $logAction
 
         if (-not $scanRoots -or $scanRoots.Count -eq 0) {
@@ -104,6 +106,7 @@ function Invoke-PlayniteDesktopAppImport {
             -AllowlistPath $AllowlistPath `
             -ScanRoots $scanRoots `
             -SkipEverythingInstall:$SkipEverythingInstall `
+            -IncludeSystemDrive:$IncludeSystemDrive `
             -LogAction $logAction
 
         Write-ImportLog ("Headless import: roots={0} added={1} updated={2}" -f `
@@ -180,7 +183,7 @@ function Invoke-PlayniteDesktopAppImport {
     Write-ImportLog "Next: .\Export-SunshineFromPlaynite.ps1 (exports and installs PlayNiteWatcher)"
 }
 
-if ($PSCommandPath -eq $MyInvocation.PSCommandPath) {
+if ($MyInvocation.InvocationName -ne '.') {
     try {
         Invoke-PlayniteDesktopAppImport
     }

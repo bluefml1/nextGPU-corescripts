@@ -1,10 +1,11 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Restrict shutdown/restart to NextGPU-Authority only (nextGPU and other users blocked).
+    Restrict shutdown/restart/sign-out to NextGPU-Authority only (nextGPU and other users blocked).
 .DESCRIPTION
     - User rights: SeShutdownPrivilege / SeRemoteShutdownPrivilege for LOCAL SYSTEM + NextGPU-Authority only
-    - User GPO registry.pol: Explorer NoClose for standard users
+    - Machine policy: ShutdownWithoutLogon=0 hides Shut down on the lock / Welcome screen
+    - User GPO registry.pol: Explorer NoClose / NoLogoff / StartMenuLogOff; System NoLogoff (Ctrl+Alt+Del)
     - Logon scheduled task: clears UI block for NextGPU-Authority each sign-in
 #>
 [CmdletBinding()]
@@ -302,49 +303,80 @@ function Register-ShutdownLogonTask {
     Write-Log "Registered scheduled task: $taskName"
 }
 
+function Set-MachineLockScreenShutdownPolicy {
+    # 0 = do not show Shut down on the lock / Welcome screen (requires a logged-on user with rights).
+    $systemPolicy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    if (-not (Test-Path -LiteralPath $systemPolicy)) {
+        New-Item -Path $systemPolicy -Force | Out-Null
+    }
+    Set-ItemProperty -LiteralPath $systemPolicy -Name 'ShutdownWithoutLogon' -Value 0 -Type DWord -Force
+    Write-Log 'Set HKLM Policies\System ShutdownWithoutLogon=0 (hide power on lock/Welcome screen)'
+}
+
 function Set-ExplorerShutdownPolicyHive {
     param(
         [string]$HiveRoot,
-        [bool]$BlockShutdown
+        [bool]$BlockSessionPower
     )
-    $regPath = Join-Path $HiveRoot 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
-    if (-not (Test-Path -LiteralPath $regPath)) {
-        New-Item -Path $regPath -Force | Out-Null
+    $explorerPath = Join-Path $HiveRoot 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+    $systemPath = Join-Path $HiveRoot 'Software\Microsoft\Windows\CurrentVersion\Policies\System'
+    foreach ($regPath in @($explorerPath, $systemPath)) {
+        if (-not (Test-Path -LiteralPath $regPath)) {
+            New-Item -Path $regPath -Force | Out-Null
+        }
     }
-    if ($BlockShutdown) {
-        Set-ItemProperty -LiteralPath $regPath -Name 'NoClose' -Value 1 -Type DWord -Force
-        Set-ItemProperty -LiteralPath $regPath -Name 'NoStartMenuSubItems' -Value 1 -Type DWord -Force
+    if ($BlockSessionPower) {
+        Set-ItemProperty -LiteralPath $explorerPath -Name 'NoClose' -Value 1 -Type DWord -Force
+        Set-ItemProperty -LiteralPath $explorerPath -Name 'NoStartMenuSubItems' -Value 1 -Type DWord -Force
+        Set-ItemProperty -LiteralPath $explorerPath -Name 'NoLogoff' -Value 1 -Type DWord -Force
+        Set-ItemProperty -LiteralPath $explorerPath -Name 'StartMenuLogOff' -Value 1 -Type DWord -Force
+        # Ctrl+Alt+Del "Sign out"
+        Set-ItemProperty -LiteralPath $systemPath -Name 'NoLogoff' -Value 1 -Type DWord -Force
     } else {
-        Remove-ItemProperty -LiteralPath $regPath -Name 'NoClose' -ErrorAction SilentlyContinue
-        Remove-ItemProperty -LiteralPath $regPath -Name 'NoStartMenuSubItems' -ErrorAction SilentlyContinue
+        foreach ($name in @('NoClose', 'NoStartMenuSubItems', 'NoLogoff', 'StartMenuLogOff')) {
+            Remove-ItemProperty -LiteralPath $explorerPath -Name $name -ErrorAction SilentlyContinue
+        }
+        Remove-ItemProperty -LiteralPath $systemPath -Name 'NoLogoff' -ErrorAction SilentlyContinue
     }
 }
 
 # --- main ---
-Write-Log "NextGPU shutdown policy (authority: $AuthorityAccountName)"
+Write-Log "NextGPU session power policy (authority: $AuthorityAccountName)"
 
 $authority = Get-LocalUser -Name $AuthorityAccountName -ErrorAction Stop
 $authoritySid = $authority.Sid.Value
 Write-Log "Authority SID: $authoritySid"
 
 Set-ShutdownUserRights -AuthoritySid $authoritySid
+Set-MachineLockScreenShutdownPolicy
 
-$policyKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+$explorerPolicyKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+$systemPolicyKey = 'Software\Microsoft\Windows\CurrentVersion\Policies\System'
 $userPolPath = Join-Path $env:SystemRoot 'System32\GroupPolicy\User\registry.pol'
-$policyValues = @(
-    [GPRegistryPolicyEntry]::new($policyKey, 'NoClose', [RegType]::REG_DWORD, 1)
-    [GPRegistryPolicyEntry]::new($policyKey, 'NoStartMenuSubItems', [RegType]::REG_DWORD, 1)
+$explorerPolicyValues = @(
+    [GPRegistryPolicyEntry]::new($explorerPolicyKey, 'NoClose', [RegType]::REG_DWORD, 1)
+    [GPRegistryPolicyEntry]::new($explorerPolicyKey, 'NoStartMenuSubItems', [RegType]::REG_DWORD, 1)
+    [GPRegistryPolicyEntry]::new($explorerPolicyKey, 'NoLogoff', [RegType]::REG_DWORD, 1)
+    [GPRegistryPolicyEntry]::new($explorerPolicyKey, 'StartMenuLogOff', [RegType]::REG_DWORD, 1)
 )
-Update-UserRegistryPol -PolPath $userPolPath -PolicyKey $policyKey -ReplaceValueNames @('NoClose', 'NoStartMenuSubItems') -PolicyValues $policyValues
-Write-Log "Updated User registry.pol (shutdown UI restrictions)"
+$systemPolicyValues = @(
+    [GPRegistryPolicyEntry]::new($systemPolicyKey, 'NoLogoff', [RegType]::REG_DWORD, 1)
+)
+Update-UserRegistryPol -PolPath $userPolPath -PolicyKey $explorerPolicyKey `
+    -ReplaceValueNames @('NoClose', 'NoStartMenuSubItems', 'NoLogoff', 'StartMenuLogOff') `
+    -PolicyValues $explorerPolicyValues
+Update-UserRegistryPol -PolPath $userPolPath -PolicyKey $systemPolicyKey `
+    -ReplaceValueNames @('NoLogoff') `
+    -PolicyValues $systemPolicyValues
+Write-Log 'Updated User registry.pol (shutdown + sign-out UI restrictions)'
 
 Write-Log 'Running gpupdate /force /target:user ...'
 $null = & gpupdate.exe /force /target:user 2>&1
 
 if ($env:USERNAME -ieq $AuthorityAccountName) {
-    Set-ExplorerShutdownPolicyHive -HiveRoot 'HKCU:' -BlockShutdown $false
+    Set-ExplorerShutdownPolicyHive -HiveRoot 'HKCU:' -BlockSessionPower $false
 } else {
-    Set-ExplorerShutdownPolicyHive -HiveRoot 'HKCU:' -BlockShutdown $true
+    Set-ExplorerShutdownPolicyHive -HiveRoot 'HKCU:' -BlockSessionPower $true
 }
 
 Write-Log 'Applying block to Default user profile (new accounts)...'
@@ -367,6 +399,6 @@ if (-not $SkipScheduledTask) {
     }
 }
 
-Write-Log 'Done. Only NextGPU-Authority may shut down or restart (plus SYSTEM).'
-Write-Log 'nextGPU and other non-authority users: shutdown/restart blocked via user rights and Start menu policy.'
+Write-Log 'Done. Only NextGPU-Authority may shut down, restart, or sign out (plus SYSTEM for power).'
+Write-Log 'nextGPU and other users: Start/lock-screen power and Sign out blocked.'
 exit 0

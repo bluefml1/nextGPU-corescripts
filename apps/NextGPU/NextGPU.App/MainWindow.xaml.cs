@@ -11,8 +11,13 @@ public partial class MainWindow : Window
     {
         ["Get Started"] = "Step-by-step provisioning and troubleshooting",
         ["Dashboard"] = "Machine health, services, and quick links",
+        ["Task Scheduler"] = "Heartbeat, auto-repair, NVIDIA logon, and registration",
         ["User Storage (U:)"] = "One-click S3 setup — auto-mount U: on nextGPU sign-in",
-        ["User Experience"] = "Wallpaper, desktop cleanup, and game sync",
+        ["Setup Games & Apps"] = "Host setup (sync, layout, push)",
+        ["User Experience"] = "Wallpaper and desktop cleanup",
+        ["Bypass"] = "Allowlist elevate and Clean Session",
+        ["Security"] = "Sunshine, Steam user, and pre-session verify",
+        ["NextGPU Service"] = "Launcher service status and launch companions",
         ["Sunshine"] = "Streaming host, display binding, and diagnostics",
         ["PlayNite"] = "Playnite setup, allowlist, Sunshine export, and verify",
         ["Moonlight"] = "Moonlight Web and tunnel controls",
@@ -31,8 +36,13 @@ public partial class MainWindow : Window
         [
             NavGetStartedBtn,
             NavDashboardBtn,
+            NavTaskSchedulerBtn,
             NavUserStorageBtn,
+            NavSetupGamesAppsBtn,
             NavUserExperienceBtn,
+            NavBypassBtn,
+            NavSecurityBtn,
+            NavNextGpuServiceBtn,
             NavSunshineBtn,
             NavPlayniteBtn,
             NavMoonlightBtn,
@@ -72,11 +82,26 @@ public partial class MainWindow : Window
     private void NavDashboard_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new DashboardPage(), NavDashboardBtn, "Dashboard");
 
+    private void NavTaskScheduler_Click(object sender, RoutedEventArgs e) =>
+        NavigateToPage(new TaskSchedulerPage(), NavTaskSchedulerBtn, "Task Scheduler");
+
     private void NavUserStorage_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new UserStoragePage(), NavUserStorageBtn, "User Storage (U:)");
 
+    private void NavSetupGamesApps_Click(object sender, RoutedEventArgs e) =>
+        NavigateToPage(new SetupGamesAppsPage(), NavSetupGamesAppsBtn, "Setup Games & Apps");
+
     private void NavUserExperience_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new UserExperiencePage(), NavUserExperienceBtn, "User Experience");
+
+    private void NavBypass_Click(object sender, RoutedEventArgs e) =>
+        NavigateToPage(new BypassPage(), NavBypassBtn, "Bypass");
+
+    private void NavSecurity_Click(object sender, RoutedEventArgs e) =>
+        NavigateToPage(new SecurityPage(), NavSecurityBtn, "Security");
+
+    private void NavNextGpuService_Click(object sender, RoutedEventArgs e) =>
+        NavigateToPage(new NextGPUServicePage(), NavNextGpuServiceBtn, "NextGPU Service");
 
     private void NavSunshine_Click(object sender, RoutedEventArgs e) =>
         NavigateToPage(new SunshinePage(), NavSunshineBtn, "Sunshine");

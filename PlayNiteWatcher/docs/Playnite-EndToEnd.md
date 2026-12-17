@@ -514,11 +514,13 @@ First export may download **sqlite3** to `tools\sqlite\`. Run elevated once for 
 - `resolved-appids.json`
 - `resolved-appids.txt`
 
-Example line in `resolved-appids.txt`:
+Example Steam line in `resolved-appids.txt`:
 
 ```text
-<crcAppId>: &"<install>\Playnite.DesktopApp.exe" --start <playniteGameGuid>
+<crcAppId>: &"<steamInstall>\steam.exe" -applaunch <steamAppId> @ADMIN | <installDir>
 ```
+
+Epic still uses `Playnite.DesktopApp.exe --start <playniteGameGuid>`.
 
 **UI extension copy (default):** setup already copies `SunshineAppExport/` into Playnite. Use `-SkipSunshineExtension` only if you want to disable it.
 
@@ -532,6 +534,16 @@ Example line in `resolved-appids.txt`:
 | No games in export | Run `Update-PlayniteLibraries.ps1` first; `library/games.db` must contain Steam/Epic entries |
 | Desktop apps missing from export | Re-run desktop import; export reads allowlist matches from `games.db` |
 | Moonlight stream does not auto-close | PlayNiteWatcher / `eventLogs.ps1` / prep-cmd install |
+
+### Elevated Playnite UI + Steam / Moonlight
+
+Playnite UI always runs as **NextGPU-Admin** (not nextGPU write ACL):
+
+- **`Register-PlayniteLogonTask.ps1`**: at nextGPU logon → `NextGPU-PlayElevated` → NextGPUService `launch-elevated` → `Playnite.DesktopApp.exe --startdesktop` as NextGPU-Admin.
+- **Playnite folder ACL**: volume inherit only (**Users RX**). No Users Modify grant; Setup calls `Reset-PlayniteToVolumeRentalAcl`.
+- **Play / Moonlight Steam**: still elevate `steam.exe -applaunch` via Apply / export + `launchGame.ps1`.
+- **Requires** NextGPUService + NextGPU-Admin credential at logon.
+
 
 ---
 

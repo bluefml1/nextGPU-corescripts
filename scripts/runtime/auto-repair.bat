@@ -18,51 +18,81 @@ set "NSSM_EXE=%SCRIPT_DIR%\nssm\nssm-2.24\win64\nssm.exe"
 set "SUNSHINE_SERVICE=gpu-sunshine"
 set "LOG_DIR=%SCRIPT_DIR%\logs"
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%" >nul 2>&1
-
-if /i "%~1"=="once" set "RUN_ONCE=1"
+set "NEXTGPU_STATUS_SOURCE=auto-repair.bat"
 
 :wait_for_network
 ping -n 1 8.8.8.8 >nul
 if errorlevel 1 (timeout /t 5 /nobreak >nul & goto wait_for_network)
 
-set "CHECK_INTERVAL=60"
-
-:loop
 echo.
 
 :: ==============================
-:: CHECK DOMAIN STATUS
+:: CHECK MACHINE STATUS FLAG
 :: ==============================
 set "DOMAIN_FILE=%SCRIPT_DIR%\domain.txt"
 set "DOMAIN_STATUS="
 set "COMPUTER_NAME="
-if exist "%DOMAIN_FILE%" (
-    for /f "tokens=2 delims==" %%A in ('findstr "STATUS=" "%DOMAIN_FILE%"') do set "DOMAIN_STATUS=%%A"
-    for /f "tokens=2 delims==" %%A in ('findstr "COMPUTER_NAME=" "%DOMAIN_FILE%"') do set "COMPUTER_NAME=%%A"
+set "PUBLIC_IP="
+set "PRIVATE_IP="
+set "VENDOR_ID="
+set "VENDOR_ID_ENABLED="
+set "IDENTITY_PS1=%SCRIPT_IMPL_DIR%\Invoke-NextGpuMachineIdentity.ps1"
+if exist "%IDENTITY_PS1%" (
+    for /f "usebackq delims=" %%S in (`powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%IDENTITY_PS1%" -Action GetStatus -RepoRoot "%SCRIPT_DIR%"`) do set "DOMAIN_STATUS=%%S"
 )
+if not defined DOMAIN_STATUS set "DOMAIN_STATUS=online"
 if /i "!DOMAIN_STATUS!"=="updating" (
-    echo [*] Machine is currently updating - skipping repair. Retrying in %CHECK_INTERVAL%s.
-    timeout /t %CHECK_INTERVAL% /nobreak >nul
-    goto loop
+    echo [*] Machine is currently updating - skipping repair.
+    exit /b 0
 )
+echo [*] machine-status.flag=!DOMAIN_STATUS!
+
+if exist "%DOMAIN_FILE%" (
+    for /f "tokens=2 delims==" %%A in ('findstr "COMPUTER_NAME=" "%DOMAIN_FILE%"') do set "COMPUTER_NAME=%%A"
+    for /f "tokens=2 delims==" %%A in ('findstr "PUBLIC_IP=" "%DOMAIN_FILE%"') do set "PUBLIC_IP=%%A"
+    for /f "tokens=2 delims==" %%A in ('findstr "VENDOR_ID_ENABLED=" "%DOMAIN_FILE%"') do set "VENDOR_ID_ENABLED=%%A"
+    for /f "tokens=2 delims==" %%A in ('findstr /b "VENDOR_ID=" "%DOMAIN_FILE%"') do set "VENDOR_ID=%%A"
+)
+if not defined VENDOR_ID_ENABLED (
+    if defined VENDOR_ID (
+        set "VENDOR_ID_ENABLED=yes"
+    ) else (
+        set "VENDOR_ID_ENABLED=no"
+    )
+)
+
+for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "192.168.1."') do (
+    for /f "tokens=* delims= " %%b in ("%%a") do (set "PRIVATE_IP=%%b" & goto :private_ip_found)
+)
+:private_ip_found
+if not defined PRIVATE_IP set "PRIVATE_IP=127.0.0.1"
+
+set "STATUS_API=https://oa0bwhfkqk.execute-api.ap-southeast-1.amazonaws.com/updateStatus"
+set "ERROR_MARKED=0"
+set "UNRESOLVED=0"
+set "STOP_FOR_UPDATE=0"
 
 echo [*] Running health check...
 set "REPAIR_NEEDED=0"
 set "REPAIR_REASON="
+set "PAIR_NEEDED=0"
+set "SUN_CREDS_NEEDED=0"
 
 :: ==============================
 :: CHECK 1: cloudflared service
+:: Never triggers Sunshine/Moonlight ForceReinstall — tunnel-only recovery.
 :: ==============================
 sc query cloudflared | find "RUNNING" >nul
 if errorlevel 1 (
     echo [!] cloudflared is NOT running. Attempting restart...
+    call :mark_error
     net start cloudflared >nul 2>&1
     timeout /t 3 /nobreak >nul
     sc query cloudflared | find "RUNNING" >nul
     if errorlevel 1 (
-        echo [!] cloudflared restart failed.
-        set "REPAIR_NEEDED=1"
-        set "REPAIR_REASON=cloudflared down"
+        echo [!] cloudflared restart failed - leaving Sunshine/Moonlight alone.
+        echo [!] Fix cloudflared separately; will not ForceReinstall streaming stack.
+        set "UNRESOLVED=1"
     ) else (
         echo [*] cloudflared restarted OK.
     )
@@ -76,6 +106,7 @@ if errorlevel 1 (
 tasklist /fi "imagename eq sunshine.exe" 2>nul | find /i "sunshine.exe" >nul
 if errorlevel 1 (
     echo [!] Sunshine is NOT running. Starting in user session...
+    call :mark_error
     if exist "C:\Program Files\Sunshine\sunshine.exe" (
         set "SUNSHINE_SESSION_PS1=%SCRIPT_DIR%\scripts\provisioning\Start-Sunshine-InSession.ps1"
         if exist "%SUNSHINE_SESSION_PS1%" (
@@ -107,6 +138,7 @@ if errorlevel 1 (
 sc query moonlight-web | find "RUNNING" >nul
 if errorlevel 1 (
     echo [!] moonlight-web is NOT running. Attempting restart...
+    call :mark_error
     net start moonlight-web >nul 2>&1
     timeout /t 3 /nobreak >nul
     sc query moonlight-web | find "RUNNING" >nul
@@ -128,277 +160,199 @@ for /f %%S in ('curl -o nul -s -w "%%{http_code}" --max-time 10 http://127.0.0.1
 if "!HTTP_STATUS!"=="200" (
     echo [*] Local service http://127.0.0.1:8080: OK
 ) else (
-    echo [!] Local service returned status: !HTTP_STATUS!
+    echo [WARN] Local service returned status: !HTTP_STATUS!
+    call :mark_error
     set "REPAIR_NEEDED=1"
     if not defined REPAIR_REASON set "REPAIR_REASON=HTTP !HTTP_STATUS!"
 )
 
 :: ==============================
-:: ALL OK - SKIP
+:: CHECK 5: Sunshine credentials + Moonlight pairing material
+:: Missing creds/pair => restore/re-pair only (no ForceReinstall unless stack is down).
 :: ==============================
+set "CRED_TEST_PS1=%SCRIPT_DIR%\scripts\provisioning\Test-StreamingCredentials.ps1"
+set "RESTORE_CREDS_PS1=%SCRIPT_DIR%\scripts\provisioning\Restore-SunshineCredentials.ps1"
 if "!REPAIR_NEEDED!"=="0" (
-    echo [*] All checks passed. Next check in %CHECK_INTERVAL%s.
-    if defined RUN_ONCE (echo [*] Single run complete. & exit /b 0)
-    timeout /t %CHECK_INTERVAL% /nobreak >nul
-    goto loop
-)
-
-echo.
-echo [!] Health check failed. Reason: !REPAIR_REASON!
-echo [!] Starting full repair...
-echo ====================================================================
-
-:: ===================================================================
-:: STEP 1: Reinstall Sunshine
-:: ===================================================================
-echo.
-echo [*] Step 1: Reinstalling Sunshine...
-set "SUNSHINE_ZIP=%SCRIPT_DIR%\sunshine.zip"
-set "SUNSHINE_DIR=%SCRIPT_DIR%\sunshine"
-
-if exist "C:\Program Files\Sunshine\sunshine.exe" (
-    sc query %SUNSHINE_SERVICE% >nul 2>&1 && (net stop %SUNSHINE_SERVICE% >nul 2>&1)
-    echo [*] Uninstalling existing Sunshine...
-    taskkill /f /im Sunshine.exe >nul 2>&1
-    timeout /t 2 /nobreak >nul
-    if exist "C:\Program Files\Sunshine\uninstall.exe" (
-        "C:\Program Files\Sunshine\uninstall.exe" /S
-        timeout /t 5 /nobreak >nul
+    if exist "!CRED_TEST_PS1!" (
+        powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "!CRED_TEST_PS1!" -RepoRoot "!SCRIPT_DIR!"
+        if errorlevel 3 (
+            echo [!] Sunshine credentials AND Moonlight pairing material missing.
+            set "SUN_CREDS_NEEDED=1"
+            set "PAIR_NEEDED=1"
+            call :mark_error
+        ) else if errorlevel 2 (
+            echo [!] Sunshine API credentials deleted or empty.
+            set "SUN_CREDS_NEEDED=1"
+            set "PAIR_NEEDED=1"
+            call :mark_error
+        ) else if errorlevel 1 (
+            echo [!] Moonlight pairing credentials deleted or incomplete.
+            set "PAIR_NEEDED=1"
+            call :mark_error
+        ) else (
+            echo [*] Streaming credentials / pairing: OK
+        )
+    ) else (
+        echo [WARN] Credential test script missing: !CRED_TEST_PS1!
+        set "PAIR_NEEDED=1"
+        call :mark_error
     )
-    if exist "C:\Program Files\Sunshine" rd /s /q "C:\Program Files\Sunshine" >nul 2>&1
-    echo [*] Old Sunshine removed.
+) else (
+    echo [*] Skipping credential check ^(full repair will restore creds + pair^).
 )
 
-if exist "%SUNSHINE_DIR%" (rd /s /q "%SUNSHINE_DIR%" & timeout /t 1 /nobreak >nul)
-if exist "%SUNSHINE_ZIP%" del "%SUNSHINE_ZIP%" >nul
+if "!STOP_FOR_UPDATE!"=="1" goto stop_for_update
 
-echo [*] Downloading Sunshine...
-curl -L "https://github.com/bluefml1/nextGPU-sunshine/releases/latest/download/sunshine.zip" -o "%SUNSHINE_ZIP%" --progress-bar
-if !errorlevel! neq 0 (
-    powershell -Command "$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;Invoke-WebRequest -Uri 'https://github.com/bluefml1/nextGPU-sunshine/releases/latest/download/sunshine.zip' -OutFile '%SUNSHINE_ZIP%' -UseBasicParsing"
-    if !errorlevel! neq 0 (
-        echo [ERROR] Failed to download Sunshine.
+:: ==============================
+:: FULL REPAIR (Sunshine + Moonlight + pairing)
+:: Only for Sunshine / Moonlight / HTTP failures — NOT cloudflared.
+:: ==============================
+if "!REPAIR_NEEDED!"=="1" (
+    echo.
+    echo [WARN] Health check failed. Reason: !REPAIR_REASON!
+    echo [!] Starting full repair...
+    echo ====================================================================
+    echo.
+    call :status_event REPAIR "full repair started: !REPAIR_REASON!"
+    call "%~dp0Run-StreamingStackUpdate.bat" ForceReinstall ForceReinstall ForcePairing
+    if errorlevel 1 goto repair_failed
+    echo [*] Repair complete.
+    goto repair_done
+)
+
+:: ==============================
+:: RESTORE SUNSHINE CREDENTIALS (no reinstall)
+:: ==============================
+if "!SUN_CREDS_NEEDED!"=="1" (
+    echo.
+    echo [!] Restoring Sunshine credentials ^(no stack reinstall^)...
+    echo ====================================================================
+    if not exist "!RESTORE_CREDS_PS1!" (
+        echo [WARN] Missing !RESTORE_CREDS_PS1!
         goto repair_failed
     )
-)
-
-mkdir "%SUNSHINE_DIR%" 2>nul
-powershell -NoLogo -Command "Expand-Archive -Path '%SUNSHINE_ZIP%' -DestinationPath '%SUNSHINE_DIR%' -Force"
-if not exist "%SUNSHINE_DIR%\Sunshine.exe" (
-    echo [ERROR] Sunshine.exe missing after extract.
-    goto repair_failed
-)
-del "%SUNSHINE_ZIP%" >nul
-
-echo [*] Installing Sunshine...
-"%SUNSHINE_DIR%\Sunshine.exe" /S
-timeout /t 5 /nobreak >nul
-
-if not exist "C:\Program Files\Sunshine\sunshine.exe" (
-    echo [ERROR] Sunshine did not install correctly.
-    goto repair_failed
-)
-
-"C:\Program Files\Sunshine\sunshine.exe" --creds bluefml1 letmeinpls
-set "SUNSHINE_SESSION_PS1=%SCRIPT_DIR%\scripts\provisioning\Start-Sunshine-InSession.ps1"
-if exist "%SUNSHINE_SESSION_PS1%" (
-    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%SUNSHINE_SESSION_PS1%" -Quiet >nul 2>&1
-) else (
-    taskkill /f /im sunshine.exe >nul 2>&1
-    timeout /t 2 /nobreak >nul
-    start "" "C:\Program Files\Sunshine\sunshine.exe"
-)
-timeout /t 3 /nobreak >nul
-
-:: Verify Sunshine is actually running
-tasklist /fi "imagename eq sunshine.exe" 2>nul | find /i "sunshine.exe" >nul
-if errorlevel 1 (
-    echo [ERROR] Sunshine failed to start after install.
-    goto repair_failed
-)
-
-set "PS_ADDAPP=%SCRIPT_DIR%\sunshine\Add-SteamGames.ps1"
-if exist "%PS_ADDAPP%" (
-    echo [*] Running Steam game importer...
-    powershell -ExecutionPolicy Bypass -NoProfile -File "%PS_ADDAPP%"
-) else (
-    echo [!] Add-SteamGames.ps1 not found, skipping.
-)
-
-set "SUNSHINE_RESTART_PS1=%SCRIPT_DIR%\scripts\provisioning\Invoke-SunshineApiRestart.ps1"
-if exist "%SUNSHINE_RESTART_PS1%" (
-    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%SUNSHINE_RESTART_PS1%" -WaitAfterSec 5 >nul 2>&1
-) else (
-    curl -u bluefml1:letmeinpls -H "Content-Type: application/json" -X POST -k https://localhost:47990/api/restart >nul 2>&1
-)
-echo [*] Sunshine reinstalled and running OK.
-
-:: ===================================================================
-:: STEP 2: Reinstall Moonlight — only runs if Step 1 succeeded
-:: ===================================================================
-echo.
-echo [*] Step 2: Reinstalling Moonlight Web...
-set "MOONLIGHT_ZIP=%SCRIPT_DIR%\moonlight-theme.zip"
-
-sc query %MOONLIGHT_SERVICE% >nul 2>&1 && (
-    net stop %MOONLIGHT_SERVICE% >nul 2>&1
-    "%NSSM_EXE%" remove %MOONLIGHT_SERVICE% confirm >nul 2>&1
-    timeout /t 2 /nobreak >nul
-)
-
-if exist "%MOONLIGHT_DIR%" (rd /s /q "%MOONLIGHT_DIR%" & timeout /t 1 /nobreak >nul)
-if exist "%MOONLIGHT_ZIP%" del "%MOONLIGHT_ZIP%" >nul
-
-echo [*] Downloading Moonlight Web...
-curl -L "https://github.com/bluefml1/nextGPU-moonlight/releases/latest/download/moonlight-theme.zip" -o "%MOONLIGHT_ZIP%" --progress-bar
-if !errorlevel! neq 0 (
-    powershell -Command "$ProgressPreference='SilentlyContinue';[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;Invoke-WebRequest -Uri 'https://github.com/bluefml1/nextGPU-moonlight/releases/latest/download/moonlight-theme.zip' -OutFile '%MOONLIGHT_ZIP%' -UseBasicParsing"
-    if !errorlevel! neq 0 (
-        echo [ERROR] Failed to download Moonlight.
+    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "!RESTORE_CREDS_PS1!" -RepoRoot "!SCRIPT_DIR!"
+    if errorlevel 1 (
+        echo [!] Sunshine credential restore failed.
         goto repair_failed
     )
+    echo [*] Sunshine credentials restored.
+    set "PAIR_NEEDED=1"
 )
 
-mkdir "%MOONLIGHT_DIR%" 2>nul
-powershell -NoLogo -Command "Expand-Archive -Path '%MOONLIGHT_ZIP%' -DestinationPath '%MOONLIGHT_DIR%' -Force"
-if not exist "%MOONLIGHT_DIR%\web-server.exe" (
-    echo [ERROR] web-server.exe missing after extract.
-    goto repair_failed
-)
-del "%MOONLIGHT_ZIP%" >nul
-
-mkdir "%MOONLIGHT_DIR%\server" 2>nul
-if exist "%MOONLIGHT_DIR%\server\config.json" del "%MOONLIGHT_DIR%\server\config.json"
-curl -L "https://github.com/Nguyenanvu202/bongsenvang-config/raw/refs/heads/main/config.json" -o "%MOONLIGHT_DIR%\server\config.json"
-if !errorlevel! neq 0 (
-    powershell -Command "try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;$ProgressPreference='SilentlyContinue';Invoke-WebRequest -Uri 'https://github.com/Nguyenanvu202/bongsenvang-config/raw/refs/heads/main/config.json' -OutFile '%MOONLIGHT_DIR%\server\config.json' -UseBasicParsing}catch{}"
-)
-set "CONFIG_PATH=%MOONLIGHT_DIR%\server\config.json"
-set "COMPUTER_NAME_LOWER="
-for /f "delims=" %%A in ('powershell -NoLogo -NoProfile -Command "$n='!COMPUTER_NAME!'; if([string]::IsNullOrWhiteSpace($n)){''} else {$n.Trim().ToLowerInvariant()}"') do set "COMPUTER_NAME_LOWER=%%A"
-if defined COMPUTER_NAME_LOWER if exist "%CONFIG_PATH%" (
-    powershell -NoLogo -NoProfile -Command "$cfg='%CONFIG_PATH%';$name='!COMPUTER_NAME_LOWER!';try{$c=Get-Content -Raw $cfg;$c=$c -replace '\{\{computer_name\}\}',$name;$enc=New-Object System.Text.UTF8Encoding $false;[System.IO.File]::WriteAllText($cfg,$c,$enc)}catch{}"
+:: ==============================
+:: PAIRING-ONLY REPAIR (restores deleted Moonlight pair_info)
+:: ==============================
+if "!PAIR_NEEDED!"=="1" (
+    echo.
+    echo [!] Pairing / credential material needs repair.
+    echo [!] Re-pairing Moonlight with Sunshine ^(no stack reinstall^)...
+    echo ====================================================================
+    echo.
+    call "%~dp0Run-StreamingStackUpdate.bat" Skip Skip ForcePairing
+    if errorlevel 1 goto repair_failed
+    echo [*] Pairing repair complete.
+    goto repair_done
 )
 
-"%NSSM_EXE%" install %MOONLIGHT_SERVICE% "%MOONLIGHT_DIR%\web-server.exe"
+echo [*] All checks passed.
+goto repair_done
+
+:: ==============================
+:: STATUS REPORTING
+:: error: flag + updateStatus as soon as a failure is found (skipped for update_fail).
+:: After a successful repair: error -> online; update_fail -> onDemandGPUHost (vendor) or online.
+:: ==============================
+:repair_done
+if "!STOP_FOR_UPDATE!"=="1" goto stop_for_update
+if "!UNRESOLVED!"=="1" (
+    echo [WARN] Unresolved failure - status left as !DOMAIN_STATUS!.
+    exit /b 1
+)
+if /i "!DOMAIN_STATUS!"=="update_fail" if "!ERROR_MARKED!"=="1" (
+    if /i "!VENDOR_ID_ENABLED!"=="yes" goto ondemand_shutdown
+    call :post_status online
+    if "!STOP_FOR_UPDATE!"=="1" goto stop_for_update
+    exit /b 0
+)
+if /i "!DOMAIN_STATUS!"=="error" call :post_status online
+if "!STOP_FOR_UPDATE!"=="1" goto stop_for_update
+exit /b 0
+
+:ondemand_shutdown
+call :read_current_status
+if /i "!CURRENT_STATUS!"=="updating" goto stop_for_update
+set "VENDOR_SHUTDOWN_PS1=%SCRIPT_IMPL_DIR%\Invoke-VendorOfflineShutdown.ps1"
+if not exist "!VENDOR_SHUTDOWN_PS1!" (
+    echo [ERROR] Invoke-VendorOfflineShutdown.ps1 not found. Flag stays update_fail.
+    exit /b 1
+)
+echo [*] update_fail repaired on vendor host - calling onDemandGPUHost shutdown only ^(no status change^).
+powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "!VENDOR_SHUTDOWN_PS1!" -ComputerName "!COMPUTER_NAME!"
 if errorlevel 1 (
-    echo [ERROR] Failed to install Moonlight service.
-    goto repair_failed
+    echo [WARN] onDemandGPUHost shutdown failed ^(exit !errorlevel!^). Flag stays update_fail.
+    exit /b 1
 )
-"%NSSM_EXE%" set %MOONLIGHT_SERVICE% AppDirectory "%MOONLIGHT_DIR%" >nul
-"%NSSM_EXE%" set %MOONLIGHT_SERVICE% Start SERVICE_AUTO_START >nul
-"%NSSM_EXE%" set %MOONLIGHT_SERVICE% AppStdout "%LOG_DIR%\moonlight-web.log" >nul
-"%NSSM_EXE%" set %MOONLIGHT_SERVICE% AppStderr "%LOG_DIR%\moonlight-web-error.log" >nul
-"%NSSM_EXE%" set %MOONLIGHT_SERVICE% DisplayName "Moonlight Web Stream" >nul
-"%NSSM_EXE%" set %MOONLIGHT_SERVICE% Description "Moonlight Web streaming server for remote GPU access" >nul
-net start %MOONLIGHT_SERVICE% >nul
+echo [*] onDemandGPUHost shutdown requested; flag left as update_fail.
+exit /b 0
 
-:: Verify Moonlight service is running
-timeout /t 3 /nobreak >nul
-sc query %MOONLIGHT_SERVICE% | find "RUNNING" >nul
-if errorlevel 1 (
-    echo [ERROR] Moonlight service failed to start after install.
-    goto repair_failed
+:stop_for_update
+echo [*] Machine status changed to updating during this run - stopping without touching status.
+exit /b 0
+
+:mark_error
+if "!ERROR_MARKED!"=="1" exit /b 0
+set "ERROR_MARKED=1"
+if /i "!DOMAIN_STATUS!"=="update_fail" (
+    echo [*] Flag is update_fail - repairing only, status unchanged.
+    exit /b 0
 )
-
-:: Verify HTTP is responding
-for /f %%S in ('curl -o nul -s -w "%%{http_code}" --max-time 10 http://127.0.0.1:8080') do set "HTTP_STATUS=%%S"
-if not "!HTTP_STATUS!"=="200" (
-    echo [ERROR] Moonlight HTTP not responding after install. Status: !HTTP_STATUS!
-    goto repair_failed
+if /i "!DOMAIN_STATUS!"=="error" (
+    echo [*] Status already error - not re-sending.
+    exit /b 0
 )
-echo [*] Moonlight reinstalled and responding OK.
+call :post_status error
+exit /b 0
 
-:: ===================================================================
-:: STEP 3: Re-pair — only runs if Step 1 and Step 2 succeeded
-:: ===================================================================
+:: Never overwrite updating: checking-update may have started after this run read the flag.
+:post_status
+call :read_current_status
+if /i "!CURRENT_STATUS!"=="updating" (
+    set "STOP_FOR_UPDATE=1"
+    exit /b 0
+)
+if exist "%IDENTITY_PS1%" (
+    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%IDENTITY_PS1%" -Action SetStatus -Status %~1 >nul
+    if errorlevel 1 echo [!] WARNING: Failed to write machine-status.flag=%~1.
+    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%IDENTITY_PS1%" -Action PostStatus -Status %~1 -ComputerName "!COMPUTER_NAME!" -PublicIp "!PUBLIC_IP!" -PrivateIp "!PRIVATE_IP!"
+    if errorlevel 1 echo [!] updateStatus %~1 failed - see %ProgramData%\nextGPU\Logs\status-events.log
+) else (
+    set "STATUS_PAYLOAD={\"computer_name\":\"!COMPUTER_NAME!\",\"publicIP\":\"!PUBLIC_IP!\",\"privateIP\":\"!PRIVATE_IP!\",\"status\":\"%~1\"}"
+    curl -s --max-time 15 -X POST "!STATUS_API!" -H "Content-Type: application/json" -d "!STATUS_PAYLOAD!"
+)
 echo.
-echo [*] Step 3: Re-pairing Moonlight with Sunshine...
-set "MOONLIGHT_DATA=%MOONLIGHT_DIR%\server\data.json"
-set "MAX_RETRIES=10"
-set /a RETRY_COUNT=0
-set "COOKIES=%TEMP%\moonlight_cookies.txt"
-set "HOST_NAME=%COMPUTERNAME%"
-set "HOST_ID=0"
+set "DOMAIN_STATUS=%~1"
+echo [*] Status set to %~1 ^(machine-status.flag + updateStatus API^).
+exit /b 0
 
-net stop %MOONLIGHT_SERVICE% >nul 2>&1
-:wait_stop
-sc query %MOONLIGHT_SERVICE% | find "STOPPED" >nul
-if errorlevel 1 (timeout /t 1 /nobreak >nul & goto :wait_stop)
-
-if exist "%MOONLIGHT_DATA%" del "%MOONLIGHT_DATA%"
-curl -L "https://github.com/Nguyenanvu202/bongsenvang-data/raw/refs/heads/main/data.json" -o "%MOONLIGHT_DATA%"
-if !errorlevel! neq 0 (
-    powershell -Command "try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;$ProgressPreference='SilentlyContinue';Invoke-WebRequest -Uri 'https://github.com/Nguyenanvu202/bongsenvang-data/raw/refs/heads/main/data.json' -OutFile '%MOONLIGHT_DATA%' -UseBasicParsing}catch{}"
+:status_event
+if exist "%IDENTITY_PS1%" (
+    powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%IDENTITY_PS1%" -Action LogEvent -Event %~1 -Message "%~2" >nul 2>&1
 )
+exit /b 0
 
-net start %MOONLIGHT_SERVICE% >nul 2>&1
-:wait_start
-sc query %MOONLIGHT_SERVICE% | find "RUNNING" >nul
-if errorlevel 1 (timeout /t 1 /nobreak >nul & goto :wait_start)
-
-:: Login
-curl.exe -c "%COOKIES%" -X POST "http://127.0.0.1:8080/api/login" -H "Content-Type: application/json" -d "{\"name\":\"test\",\"password\":\"test123\"}" -o "%TEMP%\moonlight_login.json" -s
-if !errorlevel! neq 0 (echo [!] Login failed. Skipping pairing. & goto :pairing_done)
-
-echo [*] Using pre-configured host: ID=!HOST_ID! Name=!HOST_NAME!
-timeout /t 2 /nobreak >nul
-
-:pin_attempt
-taskkill /f /im curl.exe >nul 2>&1
-if exist "%TEMP%\moonlight_pin_response.json" del "%TEMP%\moonlight_pin_response.json" >nul 2>&1
-
-start /b cmd /c "curl.exe -N -b "%COOKIES%" -X POST "http://127.0.0.1:8080/api/pair" -H "Content-Type: application/json" -d "{\"host_id\":!HOST_ID!}" -o "%TEMP%\moonlight_pin_response.json" -s"
-
-set "PAIRING_PIN="
-for /L %%i in (1,1,15) do (
-    timeout /t 1 /nobreak >nul
-    if exist "%TEMP%\moonlight_pin_response.json" (
-        set "_pinfile=%TEMP%\moonlight_pin_response.json"
-        for /f "delims=" %%P in ('powershell -NoLogo -NoProfile -Command "try{ $raw=Get-Content -Raw $env:_pinfile; ($raw|ConvertFrom-Json).Pin }catch{ '' }"') do set "PAIRING_PIN=%%P"
-        if defined PAIRING_PIN if not "!PAIRING_PIN!"=="" goto :pin_found
-    )
+:read_current_status
+set "CURRENT_STATUS="
+if exist "%IDENTITY_PS1%" (
+    for /f "usebackq delims=" %%S in (`powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%IDENTITY_PS1%" -Action GetStatus -RepoRoot "%SCRIPT_DIR%"`) do set "CURRENT_STATUS=%%S"
 )
-
-:pin_found
-if not defined PAIRING_PIN (goto :pairing_failed)
-
-curl.exe -u bluefml1:letmeinpls -H "Content-Type: application/json" -X POST -k "https://localhost:47990/api/pin" -d "{\"pin\":\"!PAIRING_PIN!\",\"name\":\"!HOST_NAME!\"}" -o "%TEMP%\moonlight_pair_complete.json" -s --max-time 30
-
-set "SUNSHINE_STATUS="
-for /f "delims=" %%S in ('powershell -NoLogo -NoProfile -Command "$f='%TEMP%\moonlight_pair_complete.json'; try{ $j=Get-Content -Raw $f | ConvertFrom-Json; Write-Output $j.status }catch{ Write-Output '' }"') do set "SUNSHINE_STATUS=%%S"
-
-if /i "!SUNSHINE_STATUS!"=="True" (
-    timeout /t 3 /nobreak >nul
-    set "PAIR_RESULT="
-    for /f "delims=" %%R in ('powershell -NoLogo -NoProfile -Command "$f='%TEMP%\moonlight_pin_response.json'; try{ $raw=Get-Content -Raw $f; if($raw -match 'Paired'){'Paired'}else{'PairError'} }catch{'PairError'}"') do set "PAIR_RESULT=%%R"
-    if "!PAIR_RESULT!"=="Paired" (echo [*] Pairing successful! & goto :pairing_done)
-)
-
-:pairing_failed
-set /a RETRY_COUNT+=1
-if !RETRY_COUNT! geq %MAX_RETRIES% (echo [!] Pairing failed after %MAX_RETRIES% attempts. & goto :pairing_done)
-timeout /t 2 /nobreak >nul
-goto :pin_attempt
-
-:pairing_done
-taskkill /f /im curl.exe >nul 2>&1
-if exist "%TEMP%\moonlight_login.json" del "%TEMP%\moonlight_login.json" >nul 2>&1
-if exist "%TEMP%\moonlight_pin_response.json" del "%TEMP%\moonlight_pin_response.json" >nul 2>&1
-if exist "%TEMP%\moonlight_pair_complete.json" del "%TEMP%\moonlight_pair_complete.json" >nul 2>&1
-if exist "%COOKIES%" del "%COOKIES%" >nul 2>&1
-echo [*] Repair complete. Waiting 300s before next check...
-if defined RUN_ONCE (echo [*] Single run complete. & exit /b 0)
-timeout /t 300 /nobreak >nul
-goto loop
+exit /b 0
 
 :repair_failed
-echo [!] Repair failed. Waiting 300s before retry...
-taskkill /f /im curl.exe >nul 2>&1
+echo [!] Repair failed.
+call :status_event REPAIR "repair failed (reason: !REPAIR_REASON!)"
 if exist "%TEMP%\moonlight_login.json" del "%TEMP%\moonlight_login.json" >nul 2>&1
 if exist "%TEMP%\moonlight_pin_response.json" del "%TEMP%\moonlight_pin_response.json" >nul 2>&1
 if exist "%TEMP%\moonlight_pair_complete.json" del "%TEMP%\moonlight_pair_complete.json" >nul 2>&1
 if exist "%COOKIES%" del "%COOKIES%" >nul 2>&1
-if defined RUN_ONCE (exit /b 1)
-timeout /t 300 /nobreak >nul
-goto loop
+exit /b 1

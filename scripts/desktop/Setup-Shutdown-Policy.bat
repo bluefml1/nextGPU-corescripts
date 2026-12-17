@@ -1,7 +1,8 @@
 @echo off
 setlocal enabledelayedexpansion
 
-:: Restrict shutdown/restart to NextGPU-Authority only.
+:: Restrict shutdown/restart/sign-out to NextGPU-Authority only.
+:: Also hides Shut down on the lock / Welcome screen (ShutdownWithoutLogon=0).
 :: Usage: double-click, or: Setup-Shutdown-Policy.bat inline
 
 set "SCRIPT_IMPL_DIR=%~dp0"
@@ -30,17 +31,18 @@ if errorlevel 1 (
 
 :run_install
 echo ========================================
-echo NextGPU Shutdown / Restart Lock
+echo NextGPU Session Power / Sign-out Lock
 echo ========================================
 echo.
-echo Only NextGPU-Authority may shut down or restart this PC.
+echo Only NextGPU-Authority may shut down, restart, or sign out.
+echo Lock/Welcome screen Shut down is hidden.
 echo nextGPU and other users are blocked.
 echo.
 powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -ScriptDir "%SCRIPT_DIR%"
 set "ERR=!errorlevel!"
 echo.
 if !ERR! equ 0 (
-    echo [*] Shutdown policy applied successfully.
+    echo [*] Session power / sign-out policy applied successfully.
 ) else (
     echo [!] Shutdown policy failed with exit code !ERR!
 )

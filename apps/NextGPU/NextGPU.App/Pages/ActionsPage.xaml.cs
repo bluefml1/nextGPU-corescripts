@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using NextGPU.App;
 using NextGPU.Core;
 
 namespace NextGPU.App.Pages;
@@ -75,11 +76,8 @@ public partial class ActionsPage : Page
             @"scripts\maintenance\sync-games-apps-official.bat",
             keepConsoleOpen: true);
 
-        AddScriptButton(MaintenancePanel, "Auto-repair (once)", @"scripts\runtime\auto-repair-once.bat");
-
-        AddScriptButton(MaintenancePanel, "Auto-repair (service loop)",
-            @"scripts\runtime\auto-repair.bat",
-            confirm: "auto-repair.bat runs a continuous loop (NSSM service). Launch elevated console to view output? You normally leave this to the gpu-auto-repair service.",
+        AddScriptButton(MaintenancePanel, "Auto-repair (once)", @"scripts\runtime\auto-repair-once.bat",
+            confirm: "Runs a single health-check cycle. Periodic runs are handled by the nextGPU-AutoRepair scheduled task.",
             keepConsoleOpen: true);
 
         AddScriptButton(MaintenancePanel, "Network copy (copy.bat)", @"scripts\maintenance\copy.bat");
@@ -149,9 +147,9 @@ public partial class ActionsPage : Page
 
         AddScriptButton(DriversPanel, "Setup wallpaper", @"scripts\desktop\Setup-Wallpaper.bat");
 
-        AddScriptButton(DriversPanel, "Lock shutdown (non-Authority)",
+        AddScriptButton(DriversPanel, "Lock session power + sign-out (non-Authority)",
             @"scripts\desktop\Setup-Shutdown-Policy.bat",
-            confirm: "Restrict shutdown/restart to NextGPU-Authority only?");
+            confirm: "Block nextGPU shutdown/restart/sign-out (including lock-screen power). Only NextGPU-Authority keeps those rights?");
 
         AddCaptureButton(DriversPanel, "List display IDs",
             @"scripts\provisioning\Get-DisplayDeviceId.ps1",
@@ -160,10 +158,18 @@ public partial class ActionsPage : Page
 
     private void AddDangerButtons()
     {
-        AddScriptButton(DangerPanel, "Full setup (RegisterMachine)",
-            @"RegisterMachine_Beta.bat",
-            confirm: "Launch full machine setup? This is a long install. The elevated console stays open (/k) when finished so you can read output — also use Logs → setup_log_*.txt (Live tail) and sunshine-bind.log.",
-            keepConsoleOpen: true);
+        var registerBtn = CreateActionButton(
+            "Full setup (RegisterMachine)",
+            "Opens the configuration form, then runs RegisterMachine_Beta.bat elevated. Console stays open (/k) when finished.");
+        registerBtn.Click += (_, _) =>
+        {
+            if (!Confirm(
+                    "Launch full machine setup? This is a long install. The elevated console stays open (/k) when finished so you can read output — also use Logs → setup_log_*.txt (Live tail) and sunshine-bind.log.",
+                    requireYes: false))
+                return;
+            RegisterMachineLauncher.RunWithForm(Window.GetWindow(this), keepConsoleOpen: true);
+        };
+        DangerPanel.Children.Add(registerBtn);
 
         AddScriptButton(DangerPanel, "Uninstall nextGPU",
             @"uninstall-all.bat",

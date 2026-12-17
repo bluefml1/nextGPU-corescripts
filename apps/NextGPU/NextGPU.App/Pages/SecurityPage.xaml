@@ -1,0 +1,147 @@
+<Page x:Class="NextGPU.App.Pages.SecurityPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Title="Security">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="20,16,24,20">
+        <StackPanel MaxWidth="900" HorizontalAlignment="Left">
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="Host hardening" Style="{StaticResource SectionTitleText}"/>
+                    <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Text="Apply steps in order: 1 Host → 2 Steam → Verify. Tab 3 App control is shown but unavailable. Expand the setup guide on each tab, or open the full doc."/>
+                    <WrapPanel Margin="0,14,0,0">
+                        <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,8,8">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Sunshine" Foreground="{StaticResource SecondaryTextBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="ChipSunshine" Text="Unknown" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,8,8">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="UAC" Foreground="{StaticResource SecondaryTextBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="ChipUac" Text="Unknown" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,8,8">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Verify" Foreground="{StaticResource SecondaryTextBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="ChipVerify" Text="Unknown" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                    </WrapPanel>
+                    <Button x:Name="OpenFullGuideButton" Content="Open full SECURITY-SETUP-GUIDE.md"
+                            Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
+                            Padding="14,8" Margin="0,8,0,0" Click="OpenFullGuideButton_OnClick"/>
+                </StackPanel>
+            </Border>
+
+            <TabControl Style="{StaticResource PageTabControl}">
+                <TabItem Header="Status" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <StackPanel x:Name="StatusGuideHost" Margin="0,0,0,12"/>
+                            <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
+                                       Text="Overview only. Apply hardening in numbered tabs 1→4, then refresh chips."/>
+                            <StackPanel x:Name="StatusPanel"/>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="1. Host (P0)" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <StackPanel x:Name="HostGuideHost" Margin="0,0,0,12"/>
+                            <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
+                                       Text="Step 1 — Create accounts, install the launcher service, apply UAC, and hide setup accounts on the lock screen."/>
+
+                            <TextBlock Text="1A — ACCOUNTS" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
+                            <StackPanel x:Name="AccountsPanel" Margin="0,0,0,16"/>
+
+                            <TextBlock Text="1B — NEXTGPU SERVICE" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
+                            <TextBlock x:Name="ServiceStatusText" FontSize="12" Margin="0,0,0,8" Text="Status: —"/>
+                            <StackPanel x:Name="ServicePanel" Margin="0,0,0,16"/>
+
+                            <TextBlock Text="1C — UAC &amp; LOCK SCREEN" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,8"/>
+                            <StackPanel x:Name="HostPanel"/>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="2. Steam &amp; session" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <StackPanel x:Name="SteamGuideHost" Margin="0,0,0,12"/>
+                            <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
+                                       Text="Step 2 — nextGPU-steam, library ACL, Playnite ACL, session AppID, Steam start (no RDP deny)."/>
+                            <StackPanel x:Name="SteamPanel"/>
+
+                            <Border Margin="0,16,0,0" Padding="14,12" CornerRadius="10"
+                                    Background="{StaticResource AccentSoftBrush}"
+                                    BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                                <StackPanel>
+                                    <TextBlock Text="PLAYNITE ACL" Style="{StaticResource LabelCaptionText}" Margin="0,0,0,6"/>
+                                    <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,10"
+                                               Text="NextGPUSteam gets Modify on the Playnite folder. NextGPURestricted is denied Write and Delete. Existing Users permissions stay unchanged."/>
+                                    <TextBlock x:Name="PlayniteAclTitle" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="PlayniteAclPath" Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                    <TextBlock x:Name="PlayniteAclDetail" Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontSize="12" TextWrapping="Wrap" FontFamily="Consolas"/>
+                                    <WrapPanel Margin="0,10,0,0">
+                                        <Button Content="2.2c Apply Playnite ACL" Style="{StaticResource PrimaryButton}"
+                                                Margin="0,0,10,8" Click="ApplyPlayniteAcl_Click"
+                                                ToolTip="Grant NextGPUSteam Modify and deny NextGPURestricted Write/Delete on the Playnite folder"/>
+                                        <Button Content="Refresh Playnite ACL" Style="{StaticResource GhostButton}"
+                                                Margin="0,0,10,8" Click="RefreshPlayniteAcl_Click"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="PlayniteAclHint" Foreground="{StaticResource SecondaryTextBrush}"
+                                               FontSize="11" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="3. App control" Style="{StaticResource PageTabItem}"
+                         IsEnabled="False" Opacity="0.42"
+                         ToolTipService.ShowOnDisabled="True"
+                         ToolTip="App control is not available.">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <StackPanel x:Name="AppControlGuideHost" Margin="0,0,0,12"/>
+                            <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
+                                       Text="Step 3 — AppLocker (Audit → Enforce), PowerShell CLM for nextGPU, AppID services. Requires Enterprise/Education/Server."/>
+                            <StackPanel x:Name="AppControlPanel"/>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="4. Verify" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <StackPanel>
+                            <StackPanel x:Name="VerifyGuideHost" Margin="0,0,0,12"/>
+                            <TextBlock Foreground="{StaticResource SecondaryTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12"
+                                       Text="Step 4 — Pre-session verify must Pass before admit. Optionally queue EndSession recreate of the three users."/>
+                            <StackPanel x:Name="VerifyPanel"/>
+                        </StackPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="Block Renter Surface" Style="{StaticResource PageTabItem}">
+                    <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1" CornerRadius="0,12,12,12" Padding="16" Margin="0,-1,0,0">
+                        <Frame x:Name="BlockRenterSurfaceFrame" NavigationUIVisibility="Hidden"/>
+                    </Border>
+                </TabItem>
+            </TabControl>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

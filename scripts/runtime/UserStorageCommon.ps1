@@ -1003,11 +1003,34 @@ function Register-NextGpuUserStorageEnsureBindingsTask {
         -LogFile (Join-Path $script:NextGpuUserStorageLogDir 'user-storage-ensure.log')
 }
 
+function Test-NextGpuIsValidRepoRoot {
+    <#
+    .SYNOPSIS
+        True only for the real corescripts folder (not %ProgramData%\nextGPU domain copy).
+    #>
+    param([string]$Root)
+    if ([string]::IsNullOrWhiteSpace($Root)) { return $false }
+    $root = $Root.Trim().TrimEnd('\')
+    $programData = $script:NextGpuUserStorageProgramData.TrimEnd('\')
+    if ($root -ieq $programData) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'domain.txt'))) { return $false }
+    # ProgramData can hold a domain.txt copy; require repo runtime markers.
+    $markers = @(
+        (Join-Path $root 'scripts\runtime\checking-update.bat'),
+        (Join-Path $root 'scripts\runtime\UserStorageCommon.ps1'),
+        (Join-Path $root 'RegisterMachine_Beta.bat')
+    )
+    foreach ($m in $markers) {
+        if (Test-Path -LiteralPath $m) { return $true }
+    }
+    return $false
+}
+
 function Set-NextGpuRepoRootMarker {
     param([Parameter(Mandatory)][string]$RepoRoot)
     $root = $RepoRoot.TrimEnd('\')
-    if (-not (Test-Path -LiteralPath (Join-Path $root 'domain.txt'))) {
-        throw "domain.txt not found under repo root: $root"
+    if (-not (Test-NextGpuIsValidRepoRoot -Root $root)) {
+        throw "Refusing to save repo-root marker: '$root' is not a valid nextGPU corescripts root (must have domain.txt + scripts\\runtime, and must not be %ProgramData%\\nextGPU)."
     }
     if (-not (Test-Path -LiteralPath $script:NextGpuUserStorageProgramData)) {
         New-Item -ItemType Directory -Path $script:NextGpuUserStorageProgramData -Force | Out-Null
@@ -1127,29 +1150,25 @@ function Publish-NextGpuDomainForRentalUser {
 
 function Get-NextGpuRepoRoot {
     param([string]$StartPath = '')
-    if (Test-Path -LiteralPath $script:NextGpuUserStorageDomainCopyPath) {
-        if (Test-Path -LiteralPath $script:NextGpuRepoRootMarkerPath) {
-            try {
-                $marked = (Get-Content -LiteralPath $script:NextGpuRepoRootMarkerPath -Raw -ErrorAction Stop).Trim()
-                if ($marked) { return $marked.TrimEnd('\') }
-            } catch { }
-        }
-        return $script:NextGpuUserStorageProgramData.TrimEnd('\')
-    }
+
+    # Prefer an existing marker only when it points at a real corescripts root
+    # (never %ProgramData%\nextGPU, which only holds a domain.txt copy).
     if (Test-Path -LiteralPath $script:NextGpuRepoRootMarkerPath) {
         try {
             $marked = (Get-Content -LiteralPath $script:NextGpuRepoRootMarkerPath -Raw -ErrorAction Stop).Trim()
-            if ($marked -and (Test-Path -LiteralPath (Join-Path $marked 'domain.txt'))) {
+            if (Test-NextGpuIsValidRepoRoot -Root $marked) {
                 return $marked.TrimEnd('\')
             }
         } catch { }
     }
+
     if ($env:NEXTGPU_REPO_ROOT) {
         $envRoot = $env:NEXTGPU_REPO_ROOT.TrimEnd('\')
-        if (Test-Path -LiteralPath (Join-Path $envRoot 'domain.txt')) {
+        if (Test-NextGpuIsValidRepoRoot -Root $envRoot) {
             return $envRoot
         }
     }
+
     if ([string]::IsNullOrWhiteSpace($StartPath)) {
         if ($PSScriptRoot) {
             $StartPath = $PSScriptRoot
@@ -1163,8 +1182,7 @@ function Get-NextGpuRepoRoot {
             $dir = (Resolve-Path -LiteralPath $StartPath -ErrorAction Stop).Path
         } catch { }
         for ($i = 0; $i -lt 10; $i++) {
-            $domainFile = Join-Path $dir 'domain.txt'
-            if (Test-Path -LiteralPath $domainFile) {
+            if (Test-NextGpuIsValidRepoRoot -Root $dir) {
                 return $dir.TrimEnd('\')
             }
             $parent = Split-Path -Parent $dir
@@ -1175,8 +1193,9 @@ function Get-NextGpuRepoRoot {
         }
     }
     throw @"
-Could not find domain.txt. Expected it at the repo root (same folder as RegisterMachine_Beta.bat).
-Set NEXTGPU_REPO_ROOT, or re-run Setup-UserStorage.bat as Administrator from your scripts folder.
+Could not find a valid nextGPU corescripts root (domain.txt + scripts\runtime).
+%ProgramData%\nextGPU is not the repo — it only holds published copies.
+Set NEXTGPU_REPO_ROOT, or re-run User-Storage.bat Sync / Setup from your repo scripts\runtime folder.
 Searched upward from: $StartPath
 "@
 }
@@ -2092,8 +2111,11 @@ function Install-RcloneForAllUsers {
 
     if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
         Write-Host '[*] Installing rclone (machine scope)...'
-        $null = winget.exe install --id Rclone.Rclone -e --scope machine `
-            --accept-source-agreements --accept-package-agreements 2>&1
+        winget.exe install --id Rclone.Rclone -e --scope machine `
+            --accept-source-agreements --accept-package-agreements 2>&1 |
+            ForEach-Object { Write-Host $_ }
+    } else {
+        Write-Warning 'winget.exe not found. Install "App Installer" from Microsoft Store, or rclone will be downloaded from GitHub.'
     }
 
     $source = Get-RcloneExeForUserStorage
@@ -2101,6 +2123,13 @@ function Install-RcloneForAllUsers {
         $candidates = Find-RcloneExeOnSystem
         if ($candidates -and $candidates.Count -gt 0) {
             $source = $candidates[0]
+        }
+    }
+    if (-not $source) {
+        try {
+            $source = Install-RcloneFromGitHubRelease
+        } catch {
+            Write-Warning "rclone GitHub download install: $($_.Exception.Message)"
         }
     }
     if (-not $source) {
@@ -2253,6 +2282,43 @@ function Install-WinFspFromGitHubRelease {
     Install-WinFspFromMsi -MsiPath $msiPath
 }
 
+function Install-RcloneFromGitHubRelease {
+    $targetExe = Get-NextGpuUserStorageProgramFilesRclone
+    if (Test-Path -LiteralPath $targetExe) {
+        return $targetExe
+    }
+
+    $headers = @{ 'User-Agent' = 'nextGPU-user-storage-setup' }
+    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/rclone/rclone/releases/latest' -Headers $headers
+    $asset = $release.assets | Where-Object { $_.name -match 'windows-amd64\.zip$' } | Select-Object -First 1
+    if (-not $asset) {
+        throw 'No windows-amd64.zip asset on latest rclone GitHub release'
+    }
+
+    $zipPath = Join-Path $env:TEMP $asset.name
+    Write-Host "[*] Downloading rclone: $($asset.browser_download_url)"
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -UseBasicParsing
+
+    $extractDir = Join-Path $env:TEMP 'nextgpu-rclone-extract'
+    if (Test-Path -LiteralPath $extractDir) {
+        Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+    $exe = Get-ChildItem -Path $extractDir -Filter 'rclone.exe' -Recurse -File -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $exe) {
+        throw 'rclone.exe not found inside release zip'
+    }
+
+    $targetDir = Split-Path -Parent $targetExe
+    if (-not (Test-Path -LiteralPath $targetDir)) {
+        New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+    }
+    Write-Host "[*] Publishing rclone for all users: $targetExe"
+    Copy-Item -LiteralPath $exe.FullName -Destination $targetExe -Force
+    return $targetExe
+}
+
 function Install-RcloneIfMissing {
     $exe = Install-RcloneForAllUsers
     return [bool]$exe
@@ -2261,6 +2327,16 @@ function Install-RcloneIfMissing {
 function Ensure-UserStoragePrerequisites {
     $rcloneOk = Install-RcloneIfMissing
     $winFspOk = Install-WinFspIfMissing
+    if (-not $rcloneOk) {
+        Write-Host '[ERROR] rclone is missing and could not be installed.' -ForegroundColor Red
+        Write-Host '        Manual: winget install Rclone.Rclone -e --scope machine' -ForegroundColor Yellow
+        Write-Host '        Need outbound HTTPS to winget CDN or github.com.' -ForegroundColor Yellow
+    }
+    if (-not $winFspOk) {
+        Write-Host '[ERROR] WinFsp is missing and could not be installed.' -ForegroundColor Red
+        Write-Host '        Manual: winget install WinFsp.WinFsp -e --scope machine' -ForegroundColor Yellow
+        Write-Host "        Log: $env:TEMP\nextgpu-winfsp-install.log" -ForegroundColor Yellow
+    }
     return ($rcloneOk -and $winFspOk)
 }
 

@@ -36,6 +36,8 @@ public partial class DashboardPage : Page
 
     private async Task RefreshAsync()
     {
+        BlockBanner.Visibility = RentalUserBlockStore.IsBlocked() ? Visibility.Visible : Visibility.Collapsed;
+
         if (App.Session.RepoRoot is null)
         {
             RepoBanner.Text = "Repo not found. Set NEXTGPU_REPO_ROOT or place NextGPU beside nextGPU-corescripts (RegisterMachine_Beta.bat).";
@@ -63,7 +65,9 @@ public partial class DashboardPage : Page
 
             var vdd = report.VddReady ? "OK" : "WARN";
             var vad = report.VadReady ? "OK" : "optional / not ready";
-            DriverLine.Text = $"VDD: {vdd} ({report.VddDetail})    |    VAD: {vad} ({report.VadDetail})";
+            var mic = report.ClientMicReady ? "OK" : "not ready";
+            DriverLine.Text =
+                $"VDD: {vdd} ({report.VddDetail})    |    VAD: {vad} ({report.VadDetail})    |    ClientMic: {mic} ({report.ClientMicDetail})";
             RefreshedLine.Text = $"Last refresh: {report.RefreshedAt:yyyy-MM-dd HH:mm:ss}";
 
             if (!string.IsNullOrWhiteSpace(report.Domain.Domain))

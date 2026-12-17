@@ -15,6 +15,9 @@ function Get-NormalizedDirectoryPath {
         return $null
     }
     $trimmed = $Path.Trim().TrimEnd('\')
+    if ($trimmed -match '^[A-Za-z]:$') {
+        return "$($trimmed)\"
+    }
     if (-not (Test-Path -LiteralPath $trimmed)) {
         return $trimmed
     }
@@ -109,9 +112,272 @@ function Get-7ZipExecutable {
     return $null
 }
 
+function Update-NextGpuProcessPathFromMachine {
+    try {
+        $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if ($machine -or $user) {
+            $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
+        }
+    }
+    catch { }
+}
+
+function Ensure-7ZipExecutable {
+    <#
+    .SYNOPSIS
+        Return 7z.exe path; install 7-Zip via winget or silent EXE if missing.
+    #>
+    param(
+        [scriptblock]$LogAction = $null
+    )
+
+    function Write-Ensure7ZipLog {
+        param([string]$Message, [string]$Level = 'INFO')
+        if ($LogAction) {
+            & $LogAction $Message $Level
+        }
+        else {
+            Write-Host "[$Level] $Message"
+        }
+    }
+
+    $existing = Get-7ZipExecutable
+    if ($existing) {
+        return $existing
+    }
+
+    Write-Ensure7ZipLog '7-Zip not found; attempting automatic install...'
+
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($winget) {
+        Write-Ensure7ZipLog 'Installing 7-Zip via winget (7zip.7zip)...'
+        try {
+            & winget.exe install --id 7zip.7zip --exact --accept-package-agreements --accept-source-agreements --silent --disable-interactivity --source winget 2>&1 | Out-Null
+        }
+        catch {
+            Write-Ensure7ZipLog ("winget install error: " + $_.Exception.Message) 'WARN'
+        }
+        Update-NextGpuProcessPathFromMachine
+        $existing = Get-7ZipExecutable
+        if ($existing) {
+            Write-Ensure7ZipLog "7-Zip ready: $existing"
+            return $existing
+        }
+        Write-Ensure7ZipLog 'winget did not leave 7z.exe in Program Files; trying direct installer...' 'WARN'
+    }
+    else {
+        Write-Ensure7ZipLog 'winget not available; downloading 7-Zip installer...' 'WARN'
+    }
+
+    $installer = Join-Path $env:TEMP 'nextgpu-7z-setup-x64.exe'
+    $urls = @(
+        'https://www.7-zip.org/a/7z2409-x64.exe',
+        'https://7-zip.org/a/7z2409-x64.exe'
+    )
+    $downloaded = $false
+    foreach ($url in $urls) {
+        try {
+            Write-Ensure7ZipLog "Downloading 7-Zip: $url"
+            Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+            if ((Test-Path -LiteralPath $installer) -and ((Get-Item -LiteralPath $installer).Length -gt 1MB)) {
+                $downloaded = $true
+                break
+            }
+        }
+        catch {
+            Write-Ensure7ZipLog ("Download failed: " + $_.Exception.Message) 'WARN'
+        }
+    }
+
+    if (-not $downloaded) {
+        Write-Ensure7ZipLog 'Could not download 7-Zip installer.' 'ERROR'
+        return $null
+    }
+
+    Write-Ensure7ZipLog 'Running 7-Zip silent install (/S)...'
+    try {
+        $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru -NoNewWindow
+        if ($null -ne $proc -and $proc.ExitCode -ne 0) {
+            Write-Ensure7ZipLog "7-Zip installer exit $($proc.ExitCode)" 'WARN'
+        }
+    }
+    catch {
+        Write-Ensure7ZipLog ("7-Zip installer failed: " + $_.Exception.Message) 'ERROR'
+        return $null
+    }
+    finally {
+        Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    }
+
+    Update-NextGpuProcessPathFromMachine
+    $existing = Get-7ZipExecutable
+    if ($existing) {
+        Write-Ensure7ZipLog "7-Zip ready: $existing"
+        return $existing
+    }
+
+    Write-Ensure7ZipLog '7-Zip install finished but 7z.exe was not found.' 'ERROR'
+    return $null
+}
+
 function Get-PlayniteDownloadDir {
     param([string]$InstallDir)
     return Join-Path $InstallDir "Download"
+}
+
+function Normalize-FolderPickerPath {
+    param([string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return $null
+    }
+
+    $trimmed = $Path.Trim().TrimEnd('\')
+    if ($trimmed -match '^[A-Za-z]:$') {
+        return "$trimmed\"
+    }
+
+    if (Test-Path -LiteralPath $trimmed) {
+        return ([System.IO.Path]::GetFullPath($trimmed)).TrimEnd('\')
+    }
+
+    return $trimmed
+}
+
+function Test-FolderPickerPathIsDriveRoot {
+    param([string]$Path)
+
+    $normalized = Normalize-FolderPickerPath -Path $Path
+    if ([string]::IsNullOrWhiteSpace($normalized)) {
+        return $false
+    }
+
+    return ($normalized -match '^[A-Za-z]:\\$')
+}
+
+function Get-PlayniteFolderPickerInitialDirectory {
+    param(
+        [string]$PreferredPath,
+        [switch]$AnchorToDriveRoot
+    )
+
+    if ($AnchorToDriveRoot -and -not [string]::IsNullOrWhiteSpace($PreferredPath)) {
+        $driveRoot = [System.IO.Path]::GetPathRoot($PreferredPath)
+        if ($driveRoot -and (Test-Path -LiteralPath $driveRoot)) {
+            return $driveRoot.TrimEnd('\')
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($PreferredPath)) {
+        if (Test-Path -LiteralPath $PreferredPath) {
+            return (Normalize-FolderPickerPath -Path $PreferredPath)
+        }
+
+        $parent = Split-Path -Path $PreferredPath -Parent
+        if ($parent -and (Test-Path -LiteralPath $parent)) {
+            return (Normalize-FolderPickerPath -Path $parent)
+        }
+    }
+
+    $systemDrive = $env:SystemDrive
+    if ($systemDrive -and (Test-Path -LiteralPath $systemDrive)) {
+        return $systemDrive.TrimEnd('\')
+    }
+
+    return [Environment]::GetFolderPath('MyDocuments')
+}
+
+function Get-CommittedFolderBrowserPath {
+    param(
+        [System.Windows.Forms.FolderBrowserDialog]$Dialog
+    )
+
+    $path = $Dialog.SelectedPath
+    $flags = [System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic
+    $field = $Dialog.GetType().GetField('selectedPath', $flags)
+    if ($field) {
+        $internalPath = [string]$field.GetValue($Dialog)
+        if (-not [string]::IsNullOrWhiteSpace($internalPath)) {
+            $path = $internalPath
+        }
+    }
+
+    return Normalize-FolderPickerPath -Path $path
+}
+
+function Show-PlayniteFolderBrowserDialog {
+    param(
+        [string]$Description,
+        [string]$InitialDirectory = "",
+        [bool]$ShowNewFolderButton = $false,
+        [switch]$AnchorInitialToDriveRoot
+    )
+
+    Add-Type -AssemblyName System.Windows.Forms | Out-Null
+
+    $start = Get-PlayniteFolderPickerInitialDirectory `
+        -PreferredPath $InitialDirectory `
+        -AnchorToDriveRoot:$AnchorInitialToDriveRoot
+
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dialog.Description = $Description
+    $dialog.ShowNewFolderButton = $ShowNewFolderButton
+    $dialog.RootFolder = [Environment+SpecialFolder]::MyComputer
+
+    if (-not [string]::IsNullOrWhiteSpace($start)) {
+        $selected = $start
+        if (Test-FolderPickerPathIsDriveRoot -Path $selected) {
+            $selected = Normalize-FolderPickerPath -Path $selected
+        }
+        if ((Test-Path -LiteralPath $selected) -or (Test-FolderPickerPathIsDriveRoot -Path $selected)) {
+            $dialog.SelectedPath = $selected
+        }
+    }
+
+    if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+        return $null
+    }
+
+    return Get-CommittedFolderBrowserPath -Dialog $dialog
+}
+
+function Test-PlayniteInstallParentInsideWatcherScripts {
+    param(
+        [string]$ParentPath,
+        [string]$WatcherScriptsRoot
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ParentPath) -or [string]::IsNullOrWhiteSpace($WatcherScriptsRoot)) {
+        return $false
+    }
+
+    try {
+        $parent = Normalize-FolderPickerPath -Path $ParentPath
+        $watcher = Normalize-FolderPickerPath -Path $WatcherScriptsRoot
+        if (-not $parent -or -not $watcher) {
+            return $false
+        }
+
+        return $parent.Equals($watcher, [StringComparison]::OrdinalIgnoreCase) -or
+            $parent.StartsWith("$watcher\", [StringComparison]::OrdinalIgnoreCase)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Show-PlayniteInstallFolderDialog {
+    param(
+        [string]$InitialDirectory = "",
+        [switch]$AnchorInitialToDriveRoot
+    )
+
+    return Show-PlayniteFolderBrowserDialog `
+        -Description "Select a parent folder for Playnite portable. A Playnite subfolder is created automatically inside your selection." `
+        -InitialDirectory $InitialDirectory `
+        -ShowNewFolderButton $true `
+        -AnchorInitialToDriveRoot:$AnchorInitialToDriveRoot
 }
 
 function Resolve-PlayniteInstallDir {
@@ -176,10 +442,144 @@ function Get-PlayniteInstallRootFromExe {
     return (Split-Path -Path $PlayniteExe -Parent)
 }
 
+function Get-ProcessByExecutablePath {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExePath,
+        [int]$TimeoutSeconds = 45
+    )
+
+    $procName = [System.IO.Path]::GetFileName($ExePath)
+    if ([string]::IsNullOrWhiteSpace($procName)) {
+        return $null
+    }
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $match = Get-CimInstance -ClassName Win32_Process -Filter "Name='$procName'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -ieq $ExePath) } |
+            Select-Object -First 1
+        if ($match) {
+            return Get-Process -Id $match.ProcessId -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Milliseconds 250
+    }
+
+    return $null
+}
+
+function Start-LimitedUserProcess {
+    <#
+        Start a process at the interactive user's non-elevated (Limited) run level.
+        Used when setup scripts run elevated but must not launch Playnite as admin.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [string]$WorkingDirectory = '',
+        [ValidateSet('Normal', 'Hidden', 'Minimized', 'Maximized')]
+        [string]$WindowStyle = 'Normal',
+        [switch]$PassThru,
+        [switch]$Wait
+    )
+
+    if (-not (Test-IsAdministrator)) {
+        $params = @{
+            FilePath = $FilePath
+        }
+        if ($ArgumentList -and $ArgumentList.Count -gt 0) {
+            $params.ArgumentList = $ArgumentList
+        }
+        if ($WorkingDirectory) {
+            $params.WorkingDirectory = $WorkingDirectory
+        }
+        if ($PassThru) {
+            $params.PassThru = $true
+        }
+        if ($Wait) {
+            $params.Wait = $true
+        }
+        if ($PSBoundParameters.ContainsKey('WindowStyle')) {
+            $params.WindowStyle = $WindowStyle
+        }
+        return Start-Process @params
+    }
+
+    $userId = if ($env:USERDOMAIN -and $env:USERNAME) {
+        "$env:USERDOMAIN\$env:USERNAME"
+    }
+    else {
+        $env:USERNAME
+    }
+
+    $taskName = "NextGPU-LimitedLaunch-$([guid]::NewGuid().ToString('N'))"
+    $useHiddenLaunch = $PSBoundParameters.ContainsKey('WindowStyle') -and $WindowStyle -eq 'Hidden'
+
+    if ($useHiddenLaunch) {
+        $escapedExe = $FilePath.Replace("'", "''")
+        $escapedWd = $WorkingDirectory.Replace("'", "''")
+        $argLiteral = ($ArgumentList | ForEach-Object { "'$($_.Replace("'", "''"))'" }) -join ','
+        if (-not $argLiteral) {
+            $argLiteral = '@()'
+        }
+        else {
+            $argLiteral = "@($argLiteral)"
+        }
+
+        $launchScript = @"
+Set-Location -LiteralPath '$escapedWd'
+Start-Process -FilePath '$escapedExe' -ArgumentList $argLiteral -WindowStyle Hidden
+"@
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($launchScript))
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encoded"
+    }
+    else {
+        $actionParams = @{
+            Execute = $FilePath
+        }
+        if ($ArgumentList -and $ArgumentList.Count -gt 0) {
+            $actionParams.Argument = ($ArgumentList -join ' ')
+        }
+        if ($WorkingDirectory) {
+            $actionParams.WorkingDirectory = $WorkingDirectory
+        }
+        $action = New-ScheduledTaskAction @actionParams
+    }
+
+    $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+
+    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $taskName | Out-Null
+        $proc = $null
+        if ($PassThru -or $Wait) {
+            $proc = Get-ProcessByExecutablePath -ExePath $FilePath -TimeoutSeconds 60
+        }
+        if ($Wait -and $proc) {
+            try { $proc.WaitForExit() } catch { }
+            return $proc
+        }
+        if ($PassThru) {
+            return $proc
+        }
+    }
+    finally {
+        Start-Sleep -Milliseconds 300
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+    }
+
+    return $null
+}
+
 function Start-PlayniteProcess {
     <#
         Launch Playnite with install folder as working directory.
-        Uses Push-Location because Start-Process -WorkingDirectory requires PowerShell 6+.
+        When the caller is elevated, launches at the interactive user's limited (non-admin) token
+        so Playnite does not show the elevated-privileges warning.
+        Uses Push-Location on non-elevated paths because Start-Process -WorkingDirectory requires PowerShell 6+.
     #>
     [CmdletBinding()]
     param(
@@ -193,6 +593,23 @@ function Start-PlayniteProcess {
     )
 
     $playniteRoot = Get-PlayniteInstallRootFromExe -PlayniteExe $PlayniteExe
+
+    if (Test-IsAdministrator) {
+        $limitedParams = @{
+            FilePath = $PlayniteExe
+            WorkingDirectory = $playniteRoot
+            PassThru = $PassThru
+            Wait = $Wait
+        }
+        if ($ArgumentList -and $ArgumentList.Count -gt 0) {
+            $limitedParams.ArgumentList = $ArgumentList
+        }
+        if ($PSBoundParameters.ContainsKey('WindowStyle')) {
+            $limitedParams.WindowStyle = $WindowStyle
+        }
+        return Start-LimitedUserProcess @limitedParams
+    }
+
     Push-Location -LiteralPath $playniteRoot
     try {
         $params = @{
@@ -263,6 +680,361 @@ function Test-IsAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+$script:PlayniteRentalAccessGroup = 'BUILTIN\Users'
+$script:PlayniteRentalAdminGroup = 'BUILTIN\Administrators'
+
+function Write-PlayniteRentalAccessLog {
+    param(
+        [string]$Message,
+        [string]$Level = 'INFO',
+        [scriptblock]$LogAction
+    )
+
+    if ($LogAction) {
+        & $LogAction $Message $Level
+        return
+    }
+    Write-Verbose $Message
+}
+
+function Get-PlayniteRentalWritableRelativePaths {
+    <#
+        Folders under portable Playnite that nextGPU must Modify.
+        Includes CEF/web-view caches (browsercache/cache/JITProfiles) — RX-only causes
+        "Failed to initialize web view component". Binaries/Extensions stay volume RX.
+    #>
+    return @(
+        'library',
+        'ExtensionsData',
+        'browsercache',
+        'cache',
+        'JITProfiles'
+    )
+}
+
+function Resolve-NextGpuSteamExePath {
+    <#
+        Locate steam.exe without hardcoding a data-drive letter.
+        Delegates to Playnite-Path.psm1 (registry, then PreferNearPath drive, then all fixed volumes).
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$PreferNearPath = ''
+    )
+
+    # Take the function from the module object: when this file is dot-sourced inside a function
+    # (Setup -> Export), this wrapper shadows the module export and Get-Command -Module returns $null.
+    $pathMod = Join-Path $PSScriptRoot 'src\Playnite-Path.psm1'
+    if (Test-Path -LiteralPath $pathMod) {
+        Import-Module $pathMod -Force -WarningAction SilentlyContinue
+        $mod = $null
+        foreach ($loaded in @(Get-Module -Name 'Playnite-Path')) {
+            if ($loaded.ExportedFunctions.ContainsKey('Resolve-NextGpuSteamExePath')) {
+                $mod = $loaded
+                break
+            }
+        }
+        if ($mod) {
+            return & $mod.ExportedFunctions['Resolve-NextGpuSteamExePath'] -PreferNearPath $PreferNearPath
+        }
+    }
+    return $null
+}
+
+function Reset-PlayniteToVolumeRentalAcl {
+    <#
+        Reset portable Playnite tree to inherit data-volume rental ACL (Users RX +
+        NextGPURestricted deny). Strips any prior Users Modify grant. Playnite must
+        run as NextGPU-Admin (elevated logon); nextGPU does not write this folder.
+        Requires an elevated session (icacls).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [scriptblock]$LogAction
+    )
+
+    $normalized = Expand-PlayniteInstallDirectory -Path $InstallDir
+    if ([string]::IsNullOrWhiteSpace($normalized)) {
+        Write-PlayniteRentalAccessLog "Playnite install path is empty: $InstallDir" 'ERROR' $LogAction
+        return $false
+    }
+
+    if ($normalized -match '^[A-Za-z]:\\?$') {
+        Write-PlayniteRentalAccessLog "Rejecting bare drive root as install path: $normalized. Supply the Playnite subfolder path." 'ERROR' $LogAction
+        return $false
+    }
+
+    if (-not (Test-Path -LiteralPath $normalized)) {
+        Write-PlayniteRentalAccessLog "Playnite install folder not found: $InstallDir" 'ERROR' $LogAction
+        return $false
+    }
+
+    if (-not (Test-IsAdministrator)) {
+        Write-PlayniteRentalAccessLog 'Reset-PlayniteToVolumeRentalAcl requires Administrator (elevated setup).' 'WARN' $LogAction
+        return $false
+    }
+
+    Write-PlayniteRentalAccessLog "Resetting Playnite ACL to volume inherit (Users RX): $normalized" 'INFO' $LogAction
+
+    $ok = $true
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & icacls.exe $normalized /reset /T /C /Q 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-PlayniteRentalAccessLog "icacls /reset reported errors on $normalized (locked files may remain)." 'WARN' $LogAction
+            $ok = $false
+        }
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+
+    if ($ok) {
+        Write-PlayniteRentalAccessLog 'Playnite ACL reset to volume inheritance (no nextGPU write grant).' 'INFO' $LogAction
+    }
+    else {
+        Write-PlayniteRentalAccessLog 'One or more icacls steps failed while resetting Playnite ACL.' 'ERROR' $LogAction
+    }
+
+    return $ok
+}
+
+function Grant-PlayniteSteamUserAcl {
+    <#
+        Grant nextGPU-steam Modify on the Playnite tree so Desktop/Fullscreen UI can
+        write library/config without running as NextGPU-Admin. Leaves existing Users
+        ACEs unchanged. Renter nextGPU stays blocked from write/delete through
+        NextGPURestricted. Requires elevated session.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [string]$SteamUser = 'nextGPU-steam',
+        [scriptblock]$LogAction
+    )
+
+    $normalized = Expand-PlayniteInstallDirectory -Path $InstallDir
+    if ([string]::IsNullOrWhiteSpace($normalized) -or -not (Test-Path -LiteralPath $normalized)) {
+        Write-PlayniteRentalAccessLog "Playnite install folder not found: $InstallDir" 'ERROR' $LogAction
+        return $false
+    }
+
+    if (-not (Test-IsAdministrator)) {
+        Write-PlayniteRentalAccessLog 'Grant-PlayniteSteamUserAcl requires Administrator.' 'WARN' $LogAction
+        return $false
+    }
+
+    $acct = Get-LocalUser -Name $SteamUser -ErrorAction SilentlyContinue
+    if (-not $acct) {
+        Write-PlayniteRentalAccessLog ("Local user '{0}' not found - create via Install-NextGpuSteamUser first." -f $SteamUser) 'ERROR' $LogAction
+        return $false
+    }
+
+    $aclGroup = 'NextGPUSteam'
+    if (-not (Get-LocalGroup -Name $aclGroup -ErrorAction SilentlyContinue)) {
+        New-LocalGroup -Name $aclGroup -Description 'ACL group for nextGPU-steam' | Out-Null
+    }
+    $alreadyMember = $false
+    foreach ($member in @(Get-LocalGroupMember -Group $aclGroup -ErrorAction SilentlyContinue)) {
+        if ($member.Name -match "(^|\\)$([regex]::Escape($SteamUser))$") { $alreadyMember = $true; break }
+    }
+    if (-not $alreadyMember) {
+        Add-LocalGroupMember -Group $aclGroup -Member $SteamUser -ErrorAction Stop
+    }
+
+    Write-PlayniteRentalAccessLog ("Granting {0}:(OI)(CI)(M) on {1}; leaving Users unchanged (removing NextGPURestricted full deny)" -f $aclGroup, $normalized) 'INFO' $LogAction
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        # Replace any full (N) deny on NextGPURestricted with an explicit Write/Delete deny so
+        # nextGPU can still pass the launcher File.Exists check while remaining blocked from
+        # modifying or deleting anything in the Playnite folder.
+        # Do not add or replace BUILTIN\Users. Existing Users ACEs stay as they are.
+        & icacls.exe $normalized /remove:d NextGPURestricted /T /C /Q 2>&1 | Out-Null
+        & icacls.exe $normalized /deny 'NextGPURestricted:(OI)(CI)(W,DE,DC)' /T /C /Q 2>&1 | Out-Null
+
+        # Allow NextGPUSteam Modify on the Playnite folder and everything under it.
+        # nextGPU-steam receives this through group membership after the account is recreated.
+        & icacls.exe $normalized /remove $aclGroup /T /C /Q 2>&1 | Out-Null
+        $grantSpec = '{0}:(OI)(CI)(M)' -f $aclGroup
+        & icacls.exe $normalized /grant:r $grantSpec /T /C /Q 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-PlayniteRentalAccessLog "icacls grant for $aclGroup reported errors on $normalized." 'WARN' $LogAction
+            return $false
+        }
+
+        $groupSid = (Get-LocalGroup -Name $aclGroup -ErrorAction Stop).SID.Value
+        $acl = Get-Acl -LiteralPath $normalized
+        $modifyAllowed = $false
+        foreach ($rule in @($acl.Access)) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            $identity = [string]$rule.IdentityReference.Value
+            if ($identity -ne $groupSid -and $identity -notmatch '(^|\\)NextGPUSteam$') { continue }
+            if (($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Modify) -eq [System.Security.AccessControl.FileSystemRights]::Modify) {
+                $modifyAllowed = $true
+                break
+            }
+        }
+        if (-not $modifyAllowed) {
+            Write-PlayniteRentalAccessLog "NextGPUSteam Modify is missing on $normalized after the grant." 'ERROR' $LogAction
+            return $false
+        }
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+
+    Write-PlayniteRentalAccessLog "Playnite ACL: $aclGroup Modify granted; NextGPURestricted denied Write/Delete; Users left unchanged. $SteamUser is a member of $aclGroup." 'INFO' $LogAction
+    return $true
+}
+
+function Grant-PlayniteRentalAccess {
+    <#
+        Deprecated: nextGPU no longer receives Users Modify on Playnite.
+        Resets Playnite to volume inheritance (Users RX). Prefer Reset-PlayniteToVolumeRentalAcl.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [scriptblock]$LogAction
+    )
+
+    Write-PlayniteRentalAccessLog 'Grant-PlayniteRentalAccess is deprecated; resetting Playnite to volume RX inherit (elevated Playnite only).' 'WARN' $LogAction
+    return (Reset-PlayniteToVolumeRentalAcl -InstallDir $InstallDir -LogAction $LogAction)
+}
+
+function Get-PlayniteUsersAceFromIcacls {
+    param([string]$IcaclsText)
+
+    if ([string]::IsNullOrWhiteSpace($IcaclsText)) {
+        return $null
+    }
+
+    foreach ($line in ($IcaclsText -split "`r?`n")) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+
+        if ($trimmed -match '(?i)BUILTIN\\Users:(\([^)]*\))+') {
+            return $Matches[0]
+        }
+        if ($trimmed -match '(?i)(?:^|\s)Users:(\([^)]*\))+') {
+            return "BUILTIN\$($Matches[0].Trim())"
+        }
+    }
+
+    return $null
+}
+
+function Test-PlayniteUsersAceAllowsRentalWrite {
+    param([string]$UsersAce)
+
+    if ([string]::IsNullOrWhiteSpace($UsersAce)) {
+        return $false
+    }
+
+    return ($UsersAce -match '\(M\)' -or $UsersAce -match '\(W\)' -or $UsersAce -match '\(F\)')
+}
+
+function Get-PlayniteRentalAclStatus {
+    <#
+        Elevated-Playnite model: Pass when Users does not have Modify on Playnite (volume RX inherit).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir
+    )
+
+    $normalized = Expand-PlayniteInstallDirectory -Path $InstallDir
+    if ([string]::IsNullOrWhiteSpace($normalized) -or -not (Test-Path -LiteralPath $normalized)) {
+        return [PSCustomObject]@{
+            InstallDir   = $normalized
+            UsersAce     = $null
+            Granted      = $false
+            Detail       = 'Playnite install folder not found'
+            CurrentWrite = $false
+        }
+    }
+
+    $icaclsOut = @(& icacls.exe $normalized 2>&1)
+    $text = ($icaclsOut | Out-String).Trim()
+    $usersAce = Get-PlayniteUsersAceFromIcacls -IcaclsText $text
+    $hasModify = Test-PlayniteUsersAceAllowsRentalWrite -UsersAce $usersAce
+    $currentWrite = Test-PlayniteRentalAccess -InstallDir $normalized
+
+    # Elevated-only: nextGPU should not have Modify / live write on the tree.
+    $ok = (-not $hasModify)
+    $detail = if ($ok) {
+        "Playnite uses volume rental ACL (Users RX / no Modify). Start Playnite elevated as NextGPU-Admin. ($usersAce)"
+    }
+    elseif ($usersAce) {
+        "Users still has write on Playnite ($usersAce). Run Reset-PlayniteToVolumeRentalAcl / Register elevated logon."
+    }
+    else {
+        "Users ACE not found on $normalized. Reset Playnite ACL to volume inherit, then register elevated logon."
+    }
+
+    return [PSCustomObject]@{
+        InstallDir   = $normalized
+        UsersAce     = $usersAce
+        Granted      = $ok
+        Detail       = $detail
+        CurrentWrite = $currentWrite
+    }
+}
+
+function Test-PlayniteRentalAclGranted {
+    <#
+        True when Playnite has no Users Modify grant (elevated-Playnite / volume RX model).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir
+    )
+
+    return (Get-PlayniteRentalAclStatus -InstallDir $InstallDir).Granted
+}
+
+function Test-PlayniteRentalAccess {
+    <#
+        True when the current user can write and delete under Playnite library (games.db tree).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir
+    )
+
+    $normalized = Expand-PlayniteInstallDirectory -Path $InstallDir
+    if ([string]::IsNullOrWhiteSpace($normalized) -or -not (Test-Path -LiteralPath $normalized)) {
+        return $false
+    }
+
+    $libraryPath = Join-Path $normalized 'library'
+    if (-not (Test-Path -LiteralPath $libraryPath)) {
+        $libraryPath = $normalized
+    }
+
+    $probePath = Join-Path $libraryPath '.nextgpu-acl-probe'
+    try {
+        [System.IO.File]::WriteAllText($probePath, 'ok')
+        Remove-Item -LiteralPath $probePath -Force -ErrorAction Stop
+        return $true
+    }
+    catch {
+        if (Test-Path -LiteralPath $probePath) {
+            Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue
+        }
+        return $false
+    }
 }
 
 function Get-DefaultSunshineConfigPath {
@@ -420,6 +1192,12 @@ function Expand-PlaynitePackageArchive {
     }
 
     $sevenZip = Get-7ZipExecutable
+    if (-not $sevenZip) {
+        if ($LogAction) {
+            & $LogAction '7-Zip not found; attempting automatic install...' 'WARN'
+        }
+        $sevenZip = Ensure-7ZipExecutable -LogAction $LogAction
+    }
     if (-not $sevenZip) {
         throw "Cannot extract $ArchivePath. Install 7-Zip or ensure .pext/.zip packages can be expanded."
     }
@@ -593,6 +1371,61 @@ function Install-PlayniteExtensionFromPextFile {
     }
 }
 
+function Get-NextGpuSteamExtensionsBuildRoot {
+    param([string]$RepoRoot)
+
+    $root = Resolve-PlayNiteWatcherRepoRoot -Candidate $RepoRoot
+    return Join-Path $root 'SteamExtensions\build'
+}
+
+function Install-NextGpuSteamExtensions {
+    param(
+        [string]$InstallDir,
+        [string]$RepoRoot,
+        [scriptblock]$LogAction
+    )
+
+    if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+        throw 'InstallDir is required.'
+    }
+    if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+        throw 'RepoRoot is required.'
+    }
+
+    $buildRoot = Get-NextGpuSteamExtensionsBuildRoot -RepoRoot $RepoRoot
+    $steamSource = Join-Path $buildRoot 'SteamLibrary_NextGPU'
+
+    if (-not (Test-Path -LiteralPath (Join-Path $steamSource 'SteamLibrary.dll'))) {
+        throw "NextGPU Steam extension build not found: $steamSource. Run PlayNiteWatcher\SteamExtensions\Build-SteamExtensions.ps1 first."
+    }
+
+    $extensionsDir = Join-Path $InstallDir 'Extensions'
+    if (-not (Test-Path -LiteralPath $extensionsDir)) {
+        New-Item -ItemType Directory -Path $extensionsDir -Force | Out-Null
+    }
+
+    $legacySteam = Join-Path $extensionsDir 'SteamLibrary_Builtin'
+    if (Test-Path -LiteralPath $legacySteam) {
+        if ($LogAction) {
+            & $LogAction "Migrating away from official Steam extension: removing $legacySteam" "INFO"
+        }
+        Remove-Item -LiteralPath $legacySteam -Recurse -Force
+    }
+
+    $dest = Join-Path $extensionsDir 'SteamLibrary_NextGPU'
+    if (Test-Path -LiteralPath $dest) {
+        Remove-Item -LiteralPath $dest -Recurse -Force
+    }
+    Copy-Item -LiteralPath $steamSource -Destination $dest -Recurse -Force
+    if ($LogAction) {
+        & $LogAction "Installed NextGPU extension: $dest"
+    }
+
+    if ($LogAction) {
+        & $LogAction "Installed NextGPU Steam extension (SteamLibrary_NextGPU)"
+    }
+}
+
 function Install-PlayniteBuiltinLibraryExtensions {
     param(
         [string]$InstallDir,
@@ -606,6 +1439,8 @@ function Install-PlayniteBuiltinLibraryExtensions {
     if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
         throw 'RepoRoot is required.'
     }
+
+    Install-NextGpuSteamExtensions -InstallDir $InstallDir -RepoRoot $RepoRoot -LogAction $LogAction
 
     $configPath = Join-Path $RepoRoot 'config\playnite\builtin-library-extensions.json'
     if (-not (Test-Path -LiteralPath $configPath)) {
@@ -708,12 +1543,15 @@ function Wait-PlayniteLibraryImportInLog {
         [string]$LogPath,
         [datetime]$StartedAfter,
         [int]$TimeoutMinutes,
-        [scriptblock]$LogAction
+        [scriptblock]$LogAction,
+        [switch]$WaitForMetadata
     )
 
     $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
     $sawSteamImport = $false
     $sawEpicImport = $false
+    $importDone = $false
+    $metadataDone = $false
 
     $write = {
         param([string]$Message, [string]$Level = "INFO")
@@ -722,43 +1560,79 @@ function Wait-PlayniteLibraryImportInLog {
         }
     }
 
-    & $write ("Watching {0} for Steam/Epic import (up to {1} min)..." -f $LogPath, $TimeoutMinutes)
+    if ($WaitForMetadata) {
+        & $write ("Watching {0} for Steam/Epic import + metadata (up to {1} min)..." -f $LogPath, $TimeoutMinutes)
+    }
+    else {
+        & $write ("Watching {0} for Steam/Epic import (up to {1} min)..." -f $LogPath, $TimeoutMinutes)
+    }
 
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
         if (-not (Test-Path -LiteralPath $LogPath)) { continue }
 
-        foreach ($line in (Get-Content -LiteralPath $LogPath -Tail 300 -ErrorAction SilentlyContinue)) {
+        foreach ($line in (Get-Content -LiteralPath $LogPath -Tail 400 -ErrorAction SilentlyContinue)) {
             if (-not (Test-PlayniteLogLineIsRecent -Line $line -StartedAfter $StartedAfter)) {
                 continue
             }
 
             if ($line -match 'Importing games from Steam plugin') {
-                $sawSteamImport = $true
-                & $write 'Steam library import started.'
+                if (-not $sawSteamImport) {
+                    $sawSteamImport = $true
+                    & $write 'Steam library import started.'
+                }
             }
             if ($line -match 'Importing games from Epic plugin') {
-                $sawEpicImport = $true
-                & $write 'Epic library import started.'
+                if (-not $sawEpicImport) {
+                    $sawEpicImport = $true
+                    & $write 'Epic library import started.'
+                }
+            }
+
+            if ($line -match '(?i)(metadata download (completed|finished|complete)|finished (downloading )?metadata|all metadata downloaded)') {
+                if (-not $metadataDone) {
+                    $metadataDone = $true
+                    & $write 'Playnite metadata download reported in log.'
+                }
             }
 
             if ($line -match 'Setting Sorting Name for \d+ new games') {
-                & $write 'Library import complete (metadata and sorting names finished).'
-                return $true
+                # Playnite emits this after library import + metadata pass for new games.
+                if (-not $importDone -or -not $metadataDone) {
+                    $importDone = $true
+                    $metadataDone = $true
+                    & $write 'Library import + metadata complete (sorting names finished).'
+                }
             }
-            if ($line -match 'Steam library import finished|Steam library update finished') {
-                & $write 'Steam library import finished.'
-                return $true
+            elseif (-not $importDone) {
+                if ($line -match 'Steam library import finished|Steam library update finished') {
+                    $importDone = $true
+                    & $write 'Steam library import finished.'
+                }
+                elseif ($line -match 'Epic library import finished|Epic library update finished') {
+                    $importDone = $true
+                    & $write 'Epic library import finished.'
+                }
+                elseif ($line -match 'Finished Library Install Size scan' -and ($sawSteamImport -or $sawEpicImport)) {
+                    $importDone = $true
+                    & $write 'Library import complete (install size scan after plugin import).'
+                }
             }
-            if ($line -match 'Epic library import finished|Epic library update finished') {
-                & $write 'Epic library import finished.'
-                return $true
+
+            if ($WaitForMetadata) {
+                if ($metadataDone -and ($importDone -or $sawSteamImport -or $sawEpicImport)) {
+                    return $true
+                }
             }
-            if ($line -match 'Finished Library Install Size scan' -and ($sawSteamImport -or $sawEpicImport)) {
-                & $write 'Library import complete (install size scan after plugin import).'
+            elseif ($importDone) {
                 return $true
             }
         }
+    }
+
+    if ($WaitForMetadata -and $importDone) {
+        & $write -Message 'Library import finished but metadata completion was not seen in playnite.log before timeout. Covers may still download in Playnite.' -Level 'WARN'
+        return $true
     }
 
     if ($sawSteamImport -or $sawEpicImport) {
@@ -811,6 +1685,306 @@ function Test-PlayniteLiteDbDatabase {
     }
     catch {
         return $false
+    }
+}
+
+function Get-PlayniteLiteDbInvalidReason {
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return "missing"
+    }
+
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        if ($bytes.Length -lt 6) {
+            return "too_small"
+        }
+
+        $ascii = [System.Text.Encoding]::ASCII.GetString($bytes, 0, [Math]::Min(15, $bytes.Length))
+        if ($ascii.StartsWith("SQLite format 3")) {
+            return "sqlite"
+        }
+
+        if ($bytes[5] -ne 0xFF) {
+            return "not_litedb"
+        }
+
+        return $null
+    }
+    catch {
+        if ($_.Exception.Message -match 'being used by another process') {
+            return "locked"
+        }
+        return "unreadable"
+    }
+}
+
+function Ensure-PlayniteLibraryDatabaseUnlocked {
+    param(
+        [string]$InstallDir,
+        [int]$WaitSeconds = 30,
+        [scriptblock]$LogAction
+    )
+
+    $playniteExe = Get-PlayniteDesktopExe -InstallDir $InstallDir
+    if ($LogAction) {
+        & $LogAction "Stopping Playnite so games.db can be updated..."
+    }
+    Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds $WaitSeconds -Force
+
+    $dbPath = Get-PlayniteLibraryGamesDbPath -InstallDir $InstallDir
+    $reason = Get-PlayniteLiteDbInvalidReason -Path $dbPath
+    if ($reason -eq 'locked') {
+        if ($LogAction) {
+            & $LogAction "games.db still locked; forcing Playnite to close..." "WARN"
+        }
+        Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds $WaitSeconds -Force
+        Start-Sleep -Seconds 2
+        $reason = Get-PlayniteLiteDbInvalidReason -Path $dbPath
+        if ($reason -eq 'locked') {
+            throw "Playnite library database is locked: $dbPath Close Playnite manually and try again."
+        }
+    }
+}
+
+function Stop-PlayniteApplication {
+    param(
+        [string]$PlayniteExe = "",
+        [string]$InstallDir = "",
+        [int]$WaitSeconds = 20,
+        [switch]$Force
+    )
+
+    if ([string]::IsNullOrWhiteSpace($InstallDir) -and $PlayniteExe -and (Test-Path -LiteralPath $PlayniteExe)) {
+        $InstallDir = Split-Path -Path $PlayniteExe -Parent
+    }
+
+    $processNames = @("Playnite.DesktopApp", "Playnite.FullscreenApp")
+    $running = @(Get-Process -Name $processNames -ErrorAction SilentlyContinue)
+
+    if (-not $Force -and $running.Count -gt 0 -and $PlayniteExe -and (Test-Path -LiteralPath $PlayniteExe)) {
+        try {
+            Start-PlayniteProcess -PlayniteExe $PlayniteExe -ArgumentList "--shutdown" -WindowStyle Hidden | Out-Null
+        }
+        catch { }
+
+        $graceDeadline = [datetime]::UtcNow.AddSeconds([Math]::Min(12, $WaitSeconds))
+        while ([datetime]::UtcNow -lt $graceDeadline) {
+            $running = @(Get-Process -Name $processNames -ErrorAction SilentlyContinue)
+            if ($running.Count -eq 0) {
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+
+    Get-Process -Name $processNames -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+
+    if ($InstallDir) {
+        try {
+            $installPrefix = $InstallDir.TrimEnd('\') + '\'
+            Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object {
+                    $_.ExecutablePath -and
+                    $_.ExecutablePath.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase) -and
+                    $_.Name -match '^Playnite\.'
+                } |
+                ForEach-Object {
+                    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+        }
+        catch { }
+    }
+
+    $deadline = [datetime]::UtcNow.AddSeconds($WaitSeconds)
+    while ([datetime]::UtcNow -lt $deadline) {
+        $running = @(Get-Process -Name $processNames -ErrorAction SilentlyContinue)
+        if ($running.Count -eq 0) {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+
+    Get-Process -Name $processNames -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+function Move-PlayniteLibraryDatabaseAside {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DbPath,
+        [string]$PlayniteExe = "",
+        [string]$InstallDir = "",
+        [int]$MaxAttempts = 6,
+        [scriptblock]$LogAction
+    )
+
+    if (-not (Test-Path -LiteralPath $DbPath)) {
+        return $null
+    }
+
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $backupPath = "$DbPath.invalid-$stamp"
+    $lastError = $null
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if ($LogAction -and $attempt -gt 1) {
+            & $LogAction "games.db still locked; force-stopping Playnite (attempt $attempt / $MaxAttempts)..." "WARN"
+        }
+
+        Stop-PlayniteApplication -PlayniteExe $PlayniteExe -InstallDir $InstallDir -WaitSeconds 30 -Force
+        Start-Sleep -Seconds ([Math]::Min(2 * $attempt, 8))
+
+        try {
+            Move-Item -LiteralPath $DbPath -Destination $backupPath -Force -ErrorAction Stop
+            if ($LogAction) {
+                & $LogAction "Backed up invalid library to: $backupPath"
+            }
+            return $backupPath
+        }
+        catch {
+            $lastError = $_
+            if ($_.Exception.Message -notmatch 'being used by another process') {
+                throw
+            }
+        }
+    }
+
+    throw "Could not move locked Playnite library database after $MaxAttempts attempt(s): $DbPath. $($lastError.Exception.Message)"
+}
+
+function Invoke-PlayniteLibraryDatabaseBootstrap {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [int]$MaxWaitSeconds = 90,
+        [scriptblock]$LogAction
+    )
+
+    $playniteExe = Get-PlayniteDesktopExe -InstallDir $InstallDir
+    $dbPath = Get-PlayniteLibraryGamesDbPath -InstallDir $InstallDir
+    $libraryDir = Split-Path -Path $dbPath -Parent
+
+    if (-not (Test-Path -LiteralPath $libraryDir)) {
+        New-Item -ItemType Directory -Path $libraryDir -Force | Out-Null
+    }
+
+    if ($LogAction) {
+        & $LogAction "Bootstrapping Playnite library database: $dbPath"
+    }
+
+    Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds 30 -Force
+
+    $initArgs = @("--startdesktop", "--hidesplashscreen", "--safestartup", "--nolibupdate")
+    $init = Start-PlayniteProcess -PlayniteExe $playniteExe -ArgumentList $initArgs -PassThru
+
+    $deadline = (Get-Date).AddSeconds($MaxWaitSeconds)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 3
+        if (Test-PlayniteLiteDbDatabase -Path $dbPath) {
+            if ($LogAction) {
+                & $LogAction "Library database created: $dbPath"
+            }
+            break
+        }
+        if ($init.HasExited) {
+            if ($LogAction) {
+                & $LogAction "Playnite exited during library bootstrap." "WARN"
+            }
+            break
+        }
+    }
+
+    Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds 30 -Force
+    if (-not $init.HasExited) {
+        try { $init.WaitForExit(10000) } catch { }
+    }
+
+    return (Test-PlayniteLiteDbDatabase -Path $dbPath)
+}
+
+function Repair-PlayniteLibraryDatabaseIfNeeded {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [scriptblock]$LogAction
+    )
+
+    $playniteExe = Get-PlayniteDesktopExe -InstallDir $InstallDir
+    $dbPath = Get-PlayniteLibraryGamesDbPath -InstallDir $InstallDir
+
+    if ($LogAction) {
+        & $LogAction "Force-stopping Playnite before library database check..."
+    }
+    Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds 30 -Force
+    Start-Sleep -Seconds 2
+
+    if (Test-PlayniteLiteDbDatabase -Path $dbPath) {
+        if ($LogAction) {
+            & $LogAction "Playnite library database is valid after ensuring Playnite is closed: $dbPath"
+        }
+        return [PSCustomObject]@{
+            Success              = $true
+            Repaired             = $false
+            NeedsLibraryUpdate   = $false
+            DatabasePath         = $dbPath
+            InvalidReason        = $null
+        }
+    }
+
+    $reason = Get-PlayniteLiteDbInvalidReason -Path $dbPath
+    $reasonText = if ($reason) { $reason } else { "unknown" }
+
+    if ($LogAction) {
+        $detail = switch ($reason) {
+            "sqlite" { "SQLite (pre-Playnite 10) library at $dbPath" }
+            "missing" { "library database missing at $dbPath" }
+            "too_small" { "library database too small or empty at $dbPath" }
+            "locked" { "library database locked at $dbPath" }
+            default { "invalid library database at $dbPath ($reasonText)" }
+        }
+        & $LogAction "Repairing Playnite library: $detail" "WARN"
+    }
+
+    if (Test-Path -LiteralPath $dbPath) {
+        $backupPath = Move-PlayniteLibraryDatabaseAside `
+            -DbPath $dbPath `
+            -PlayniteExe $playniteExe `
+            -InstallDir $InstallDir `
+            -LogAction $LogAction
+
+        if ($backupPath -match '\.invalid-(\d{8}-\d{6})$') {
+            $stamp = $Matches[1]
+        }
+        else {
+            $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        }
+
+        foreach ($suffix in @("-lock", ".backup")) {
+            $sidecar = "$dbPath$suffix"
+            if (Test-Path -LiteralPath $sidecar) {
+                $sidecarBackup = "$sidecar.invalid-$stamp"
+                try {
+                    Move-Item -LiteralPath $sidecar -Destination $sidecarBackup -Force -ErrorAction Stop
+                }
+                catch {
+                    if ($LogAction) {
+                        & $LogAction "Could not move sidecar file $sidecar : $($_.Exception.Message)" "WARN"
+                    }
+                }
+            }
+        }
+    }
+
+    $bootOk = Invoke-PlayniteLibraryDatabaseBootstrap -InstallDir $InstallDir -LogAction $LogAction
+    return [PSCustomObject]@{
+        Success              = $bootOk
+        Repaired             = $true
+        NeedsLibraryUpdate   = $bootOk
+        DatabasePath         = $dbPath
+        InvalidReason        = $reasonText
     }
 }
 
@@ -1270,6 +2444,7 @@ function Get-DesktopAppAllowlist {
         $nameId = if ($entry.nameId) { $entry.nameId.ToString().Trim() } else { "" }
         $title = if ($entry.title) { $entry.title.ToString().Trim() } else { "" }
         $type = if ($entry.type) { $entry.type.ToString().Trim() } else { "" }
+        $skipAcl = if ($null -ne $entry.runAsAdmin) { [bool]$entry.runAsAdmin } elseif ($null -ne $entry.skipAcl) { [bool]$entry.skipAcl } else { $false }
 
         if ([string]::IsNullOrWhiteSpace($exe) -or [string]::IsNullOrWhiteSpace($nameId)) {
             throw "Each allowlist app requires exe and nameId: $path"
@@ -1301,10 +2476,11 @@ function Get-DesktopAppAllowlist {
         }
 
         [void]$normalized.Add([PSCustomObject]@{
-                Exe    = $exe
-                NameId = $nameId
-                Title  = $title
-                Type   = $type
+                Exe          = $exe
+                NameId       = $nameId
+                Title        = $title
+                Type         = $type
+                SkipAclGrant = $skipAcl
             })
     }
 
@@ -1314,65 +2490,15 @@ function Get-DesktopAppAllowlist {
 function Show-PlayniteFolderPicker {
     param(
         [string]$Description = "Select a folder",
-        [string]$InitialDirectory = ""
+        [string]$InitialDirectory = "",
+        [switch]$AnchorInitialToDriveRoot
     )
 
-    Add-Type -AssemblyName System.Windows.Forms | Out-Null
-    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dialog.Description = $Description
-    $dialog.ShowNewFolderButton = $false
-
-    $start = $InitialDirectory
-    if ([string]::IsNullOrWhiteSpace($start)) {
-        $start = [Environment]::GetFolderPath('MyDocuments')
-    }
-    if (Test-Path -LiteralPath $start) {
-        $dialog.SelectedPath = $start
-    }
-
-    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-        return $dialog.SelectedPath
-    }
-    return $null
-}
-
-function Stop-PlayniteApplication {
-    param(
-        [string]$PlayniteExe = "",
-        [int]$WaitSeconds = 20
-    )
-
-    $processNames = @("Playnite.DesktopApp", "Playnite.FullscreenApp")
-    $running = @(Get-Process -Name $processNames -ErrorAction SilentlyContinue)
-
-    # Never launch Playnite with --shutdown when it is not already running (that opens games.db briefly).
-    if ($running.Count -gt 0 -and $PlayniteExe -and (Test-Path -LiteralPath $PlayniteExe)) {
-        try {
-            Start-PlayniteProcess -PlayniteExe $PlayniteExe -ArgumentList "--shutdown" -WindowStyle Hidden | Out-Null
-        }
-        catch { }
-
-        $graceDeadline = [datetime]::UtcNow.AddSeconds([Math]::Min(12, $WaitSeconds))
-        while ([datetime]::UtcNow -lt $graceDeadline) {
-            $running = @(Get-Process -Name $processNames -ErrorAction SilentlyContinue)
-            if ($running.Count -eq 0) {
-                return
-            }
-            Start-Sleep -Milliseconds 500
-        }
-    }
-
-    Get-Process -Name $processNames -ErrorAction SilentlyContinue |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-
-    $deadline = [datetime]::UtcNow.AddSeconds($WaitSeconds)
-    while ([datetime]::UtcNow -lt $deadline) {
-        $running = @(Get-Process -Name $processNames -ErrorAction SilentlyContinue)
-        if ($running.Count -eq 0) {
-            return
-        }
-        Start-Sleep -Milliseconds 500
-    }
+    return Show-PlayniteFolderBrowserDialog `
+        -Description $Description `
+        -InitialDirectory $InitialDirectory `
+        -ShowNewFolderButton $false `
+        -AnchorInitialToDriveRoot:$AnchorInitialToDriveRoot
 }
 
 function Resolve-PlayNiteWatcherRepoRoot {
@@ -1422,13 +2548,7 @@ function Import-NextGpuGamesAppsManifest {
     $manifestScript = Join-Path $coreRepo 'scripts\maintenance\GamesApps-Manifest.ps1'
     if (-not (Test-Path -LiteralPath $manifestScript)) { return $false }
 
-    if ([string]::IsNullOrWhiteSpace($env:NEXTGPU_REPO_ROOT)) {
-        $env:NEXTGPU_REPO_ROOT = $coreRepo
-    }
-
-    . $manifestScript
-    $script:GamesAppsManifestImported = $true
-    return $true
+    return $false
 }
 
 function Test-PlayniteSteamClientPath {
@@ -1470,7 +2590,18 @@ function Resolve-PlayniteSteamFromR2Manifest {
         return $null
     }
 
-    $entries = @(Read-DownloadManifestEntries)
+    if (-not (Get-Command Read-DownloadManifestEntries -ErrorAction SilentlyContinue)) {
+        & $write 'R2 manifest helpers unavailable; skipping Steam discovery.' 'WARN'
+        return $null
+    }
+
+    try {
+        $entries = @(Read-DownloadManifestEntries)
+    }
+    catch {
+        & $write "R2 manifest read failed; skipping Steam: $($_.Exception.Message)" 'WARN'
+        return $null
+    }
     if ($entries.Count -eq 0) {
         & $write 'No R2 sync manifest entries (sync-games-apps-downloaded.txt).' 'WARN'
         return $null
@@ -1567,6 +2698,11 @@ function Register-PlayniteSteamInstallPath {
     )
 
     $write = if ($LogAction) { $LogAction } else { { param($Message, $Level) } }
+    Import-NextGpuGamesAppsManifest | Out-Null
+    if (Get-Command Register-SteamInstallPath -ErrorAction SilentlyContinue) {
+        return Register-SteamInstallPath -SteamPath $SteamPath -LogAction $LogAction
+    }
+
     $steamPath = $SteamPath.Trim().TrimEnd('\')
     if (-not (Test-PlayniteSteamClientPath -Path $steamPath)) {
         throw "Not a valid Steam client folder: $steamPath"
@@ -1599,7 +2735,15 @@ function Ensure-PlayniteSteamForLibraryScan {
         [scriptblock]$LogAction = $null
     )
 
-    $resolved = Resolve-PlayniteSteamInstallPath -OverridePath $OverridePath -WatcherRoot $WatcherRoot -LogAction $LogAction
+    try {
+        $resolved = Resolve-PlayniteSteamInstallPath -OverridePath $OverridePath -WatcherRoot $WatcherRoot -LogAction $LogAction
+    }
+    catch {
+        if ($LogAction) {
+            & $LogAction "Steam discovery failed; skipping Steam library import: $($_.Exception.Message)" 'WARN'
+        }
+        return $null
+    }
     if (-not $resolved -or [string]::IsNullOrWhiteSpace($resolved.Path)) {
         if ($LogAction) {
             & $LogAction 'Steam not found (machine or R2 manifest). Steam library import will be skipped.' 'WARN'
@@ -2360,9 +3504,11 @@ function Ensure-EverythingReady {
         return $false
     }
 
+    $justInstalled = $false
     $esPath = Get-EverythingEsExePath -RepoRoot $RepoRoot
     if (-not $esPath) {
         & $write "Everything check: es.exe not found; downloading voidtools ES CLI..."
+        $justInstalled = $true
         if (-not (Install-EverythingIfMissing -RepoRoot $RepoRoot -LogAction $LogAction)) {
             Write-EverythingDiagnostics -RepoRoot $RepoRoot -LogAction $LogAction
             return $false
@@ -2383,8 +3529,10 @@ function Ensure-EverythingReady {
     }
 
     if (-not $SkipStartEverything) {
-        & $write "Everything check: IPC failed; attempting to start Everything for es.exe..."
-        if (Start-EverythingForEsIpc -RepoRoot $RepoRoot -LogAction $LogAction) {
+        # A fresh install indexes every NTFS volume before es.exe gets an answer (Error 8 until then).
+        $waitSeconds = if ($justInstalled) { 240 } else { 45 }
+        & $write "Everything check: IPC failed; starting Everything for es.exe (waiting up to ${waitSeconds}s for the index)..."
+        if (Start-EverythingForEsIpc -RepoRoot $RepoRoot -WaitSeconds $waitSeconds -LogAction $LogAction) {
             & $write "Everything is ready (es.exe IPC)."
             return $true
         }
@@ -2476,7 +3624,7 @@ function Test-EverythingSearchHitCandidate {
         return $null
     }
 
-    if (Test-DesktopScanPathOnSystemDrive -FullPath $path) {
+    if (-not $script:DesktopImportIncludeSystemDrive -and (Test-DesktopScanPathOnSystemDrive -FullPath $path)) {
         $RejectReason.Value = 'on system/boot drive'
         return $null
     }
@@ -2738,9 +3886,32 @@ function Find-AllowlistedExeHitForEntry {
         return $null
     }
 
-    $walkHits = @(Find-AllowlistedExesUnderPathWalk -ScanRoot $ScanRoot -Allowlist $single)
-    if ($walkHits.Length -gt 0) {
-        return $walkHits[0]
+    # One walk per scan root for the whole allowlist; callers loop entry-by-entry.
+    if ($null -eq $script:DesktopImportWalkCache) {
+        $script:DesktopImportWalkCache = @{}
+    }
+    $cacheKey = $ScanRoot.TrimEnd('\').ToLowerInvariant()
+    if (-not $script:DesktopImportWalkCache.ContainsKey($cacheKey)) {
+        $walkList = if ($Allowlist -and @($Allowlist).Count -gt 0) { @($Allowlist) } else { $single }
+        if ($LogAction) {
+            & $LogAction "Directory walk: $ScanRoot ($(@($walkList).Count) allowlisted exe name(s))..."
+        }
+        $byExe = @{}
+        foreach ($walkHit in @(Find-AllowlistedExesUnderPathWalk -ScanRoot $ScanRoot -Allowlist $walkList)) {
+            $byExe[$walkHit.AllowlistEntry.Exe.ToLowerInvariant()] = $walkHit
+        }
+        $script:DesktopImportWalkCache[$cacheKey] = $byExe
+    }
+
+    $exeKey = $Entry.Exe.ToLowerInvariant()
+    $cached = $script:DesktopImportWalkCache[$cacheKey]
+    if ($cached.ContainsKey($exeKey)) {
+        $walkHit = $cached[$exeKey]
+        return [PSCustomObject]@{
+            AllowlistEntry = $Entry
+            FullPath       = $walkHit.FullPath
+            LastWriteTime  = $walkHit.LastWriteTime
+        }
     }
 
     return $null
@@ -2920,12 +4091,17 @@ function New-PlayniteGameRecordFromBsonDocument {
 function Get-PlayniteGamesWithPlayActions {
     param(
         [string]$InstallDir,
-        [scriptblock]$LogAction
+        [scriptblock]$LogAction,
+        [switch]$StopPlayniteFirst
     )
 
     $dbPath = Get-PlayniteLibraryGamesDbPath -InstallDir $InstallDir
     if (-not (Test-Path -LiteralPath $dbPath)) {
         throw "Playnite library database not found: $dbPath"
+    }
+
+    if ($StopPlayniteFirst.IsPresent) {
+        Ensure-PlayniteLibraryDatabaseUnlocked -InstallDir $InstallDir -LogAction $LogAction
     }
 
     Initialize-LiteDbFromPlayniteInstall -InstallDir $InstallDir
@@ -2952,6 +4128,35 @@ function Get-PlayniteGamesWithPlayActions {
     }
 
     return , $records.ToArray()
+}
+
+function Normalize-PlayniteGamesArray {
+    param([object]$Games)
+
+    if ($null -eq $Games) {
+        return @()
+    }
+
+    $arr = @($Games)
+    while ($arr.Count -eq 1 -and ($arr[0] -is [object[]] -or $arr[0] -is [System.Array])) {
+        $arr = @($arr[0])
+    }
+
+    return $arr
+}
+
+function Get-SinglePlayniteGameRecord {
+    param([object]$Game)
+
+    if ($null -eq $Game) {
+        return $null
+    }
+
+    if ($Game -is [object[]] -or $Game -is [System.Array] -or $Game -is [System.Collections.IList]) {
+        return @($Game) | Where-Object { $_ -and $_.Id } | Select-Object -First 1
+    }
+
+    return $Game
 }
 
 function Copy-LiteDbBsonValue {
@@ -3058,7 +4263,7 @@ function Get-PlayniteNativeGameBsonTemplateDocument {
 
         $actions = Get-RawPlayActionDocumentsFromGameDocument -Doc $doc
         if ($actions.Count -gt 0) {
-            return $doc
+            return , $doc
         }
     }
 
@@ -3109,11 +4314,11 @@ function Get-PlayniteTemplatePlayActionDocument {
     foreach ($action in $actions) {
         $path = Get-BsonValueAsString -Value $action['Path']
         if (-not [string]::IsNullOrWhiteSpace($path)) {
-            return $action
+            return , $action
         }
     }
 
-    return $actions[0]
+    return , $actions[0]
 }
 
 function New-LiteDbGuidBsonDocument {
@@ -3149,6 +4354,7 @@ function New-PlayniteFilePlayActionBson {
         Set-LiteDbBsonField -Document $action -Name 'TrackingFrequency' -Value 2000
     }
 
+    Set-LiteDbBsonField -Document $action -Name 'Type' -Value 'File'
     Set-LiteDbBsonField -Document $action -Name 'Path' -Value $ExePath
     Set-LiteDbBsonField -Document $action -Name 'WorkingDir' -Value $work
     Set-LiteDbBsonField -Document $action -Name 'IsPlayAction' -Value $true
@@ -3210,6 +4416,12 @@ function Update-PlayniteGamePlayActionInDocument {
     )
 
     $installDir = Split-Path -Path $ExePath -Parent
+    $leaf = [System.IO.Path]::GetFileName($ExePath)
+    if ($leaf -match '\.(cmd|bat|ps1)$') {
+        if ([string]::IsNullOrWhiteSpace($installDir)) {
+            $installDir = Split-Path -Path $ExePath -Parent
+        }
+    }
     Set-LiteDbBsonField -Document $Doc -Name 'Name' -Value $Title
     Set-LiteDbBsonField -Document $Doc -Name 'InstallDirectory' -Value $installDir
     Set-LiteDbBsonField -Document $Doc -Name 'IsInstalled' -Value $true
@@ -3234,7 +4446,7 @@ function Remove-PlayniteManualGamesFromLiteDb {
     )
 
     $playniteExe = Get-PlayniteDesktopExe -InstallDir $InstallDir
-    Stop-PlayniteApplication -PlayniteExe $playniteExe
+    Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds 30 -Force
 
     $dbPath = Get-PlayniteLibraryGamesDbPath -InstallDir $InstallDir
     if (-not (Test-Path -LiteralPath $dbPath)) {
@@ -3278,13 +4490,30 @@ function Find-PlayniteGameForAllowlistExe {
         [string]$ScanRoot = ""
     )
 
+    $Games = Normalize-PlayniteGamesArray -Games $Games
+    if ([string]::IsNullOrWhiteSpace($ExeName)) {
+        return $null
+    }
+
     $exeKey = $ExeName.ToLowerInvariant()
     $candidates = New-Object System.Collections.Generic.List[object]
 
     foreach ($game in $Games) {
         $path = $game.PrimaryPlayPath
-        if ([string]::IsNullOrWhiteSpace($path)) { continue }
-        if (([System.IO.Path]::GetFileName($path)).ToLowerInvariant() -ne $exeKey) { continue }
+        $matched = $false
+        if (-not [string]::IsNullOrWhiteSpace($path) -and
+            (([System.IO.Path]::GetFileName($path)).ToLowerInvariant() -eq $exeKey)) {
+            $matched = $true
+        }
+        # Elevate-wrapper play actions rewrite Path to NextGPU.Launcher.exe; still match via install dir + allowlist exe.
+        if (-not $matched -and -not [string]::IsNullOrWhiteSpace($game.InstallDirectory)) {
+            $underInstall = Join-Path $game.InstallDirectory $ExeName
+            if (Test-Path -LiteralPath $underInstall) {
+                $matched = $true
+                $path = $underInstall
+            }
+        }
+        if (-not $matched) { continue }
         if ($ScanRoot -and -not (Test-PathUnderScanRoot -Path $path -ScanRoot $ScanRoot)) { continue }
         [void]$candidates.Add($game)
     }
@@ -3293,12 +4522,59 @@ function Find-PlayniteGameForAllowlistExe {
         return $null
     }
 
-    return @($candidates | Sort-Object {
-            if ($_.PrimaryPlayPath -and (Test-Path -LiteralPath $_.PrimaryPlayPath)) {
-                (Get-Item -LiteralPath $_.PrimaryPlayPath).LastWriteTimeUtc
+    return Get-SinglePlayniteGameRecord -Game ($candidates | Sort-Object {
+            $p = $_.PrimaryPlayPath
+            if (-not $p -or -not (Test-Path -LiteralPath $p)) {
+                $alt = if ($_.InstallDirectory) { Join-Path $_.InstallDirectory $ExeName } else { $null }
+                if ($alt -and (Test-Path -LiteralPath $alt)) { $p = $alt }
+            }
+            if ($p -and (Test-Path -LiteralPath $p)) {
+                (Get-Item -LiteralPath $p).LastWriteTimeUtc
             }
             else { [datetime]::MinValue }
         } -Descending | Select-Object -First 1)
+}
+
+function Test-PlayniteGameHasActiveBypassBinding {
+    <#
+        True when a Playnite game is already bound to a Bypass shortcut (.lnk under bypassesPath
+        or matching playniteId). Used so desktop allowlist import does not overwrite bypass launches.
+        Kept in Playnite-Common because Bypass-Shortcuts.psm1 is optional / may be absent.
+    #>
+    param(
+        [object]$Game,
+        [object[]]$Bindings,
+        [string]$BypassesPath = ""
+    )
+
+    if (-not $Game) { return $false }
+
+    foreach ($binding in @($Bindings)) {
+        if (-not $binding) { continue }
+        if ($binding.playniteId -and $Game.Id -and ($Game.Id -ieq $binding.playniteId)) {
+            return $true
+        }
+    }
+
+    $path = $Game.PrimaryPlayPath
+    if ([string]::IsNullOrWhiteSpace($path)) { return $false }
+    if (-not $path.EndsWith('.lnk', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($BypassesPath)) {
+        $bypassRoot = $BypassesPath.TrimEnd('\') + '\'
+        $normalized = $path
+        if (Get-Command Normalize-EverythingSearchPath -ErrorAction SilentlyContinue) {
+            try { $normalized = Normalize-EverythingSearchPath -Path $path } catch { $normalized = $path }
+        }
+        if ($normalized -and $normalized.StartsWith($bypassRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+
+    # .lnk play action outside known bypass root: treat as bypass-like and do not overwrite.
+    return $true
 }
 
 function Sync-PlayniteDesktopAppsToAllowlist {
@@ -3306,6 +4582,7 @@ function Sync-PlayniteDesktopAppsToAllowlist {
         [string]$InstallDir,
         [string]$ScanRoot,
         [object[]]$Allowlist,
+        [string]$RepoRoot = "",
         [switch]$WhatIf,
         [switch]$Prune,
         [scriptblock]$LogAction
@@ -3318,6 +4595,7 @@ function Sync-PlayniteDesktopAppsToAllowlist {
         Missing = New-Object System.Collections.Generic.List[string]
         Extras  = New-Object System.Collections.Generic.List[string]
     }
+    $script:DesktopImportWalkCache = @{}
 
     if ($WhatIf) {
         foreach ($entry in $Allowlist) {
@@ -3336,7 +4614,20 @@ function Sync-PlayniteDesktopAppsToAllowlist {
     }
 
     $playniteExe = Get-PlayniteDesktopExe -InstallDir $InstallDir
-    Stop-PlayniteApplication -PlayniteExe $playniteExe
+    Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds 30 -Force
+
+    $bypassBindings = @()
+    $bypassesPath = ""
+    if (-not [string]::IsNullOrWhiteSpace($RepoRoot) -and
+        (Get-Command Get-BypassShortcutsConfig -ErrorAction SilentlyContinue) -and
+        (Get-Command Get-BypassBindingsFromConfig -ErrorAction SilentlyContinue)) {
+        try {
+            $bypassWrapper = Get-BypassShortcutsConfig -RepoRoot $RepoRoot
+            $bypassBindings = @(Get-BypassBindingsFromConfig -Config $bypassWrapper.Config)
+            $bypassesPath = $bypassWrapper.Config.bypassesPath
+        }
+        catch { }
+    }
 
     $dbPath = Get-PlayniteLibraryGamesDbPath -InstallDir $InstallDir
     Initialize-LiteDbFromPlayniteInstall -InstallDir $InstallDir
@@ -3367,6 +4658,19 @@ function Sync-PlayniteDesktopAppsToAllowlist {
             $existing = Find-PlayniteGameForAllowlistExe -Games $allGames -ExeName $entry.Exe -ScanRoot $ScanRoot
 
             if ($existing) {
+                $skipForBypass = $false
+                if (Get-Command Test-PlayniteGameHasActiveBypassBinding -ErrorAction SilentlyContinue) {
+                    try {
+                        $skipForBypass = [bool](Test-PlayniteGameHasActiveBypassBinding -Game $existing -Bindings $bypassBindings -BypassesPath $bypassesPath)
+                    }
+                    catch {
+                        $skipForBypass = $false
+                    }
+                }
+                if ($skipForBypass) {
+                    if ($LogAction) { & $LogAction "Skipped (bypass active): $($entry.Title)" }
+                    continue
+                }
                 Update-PlayniteGamePlayActionInDocument -Doc $existing.LiteDbDocument -ExePath $exePath -Title $entry.Title
                 [void]$collection.Update($existing.LiteDbDocument)
                 $stats.Updated++
@@ -3407,7 +4711,7 @@ function Sync-PlayniteDesktopAppsToAllowlist {
     }
     finally {
         $db.Dispose()
-        Stop-PlayniteApplication -PlayniteExe $playniteExe
+        Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds 15 -Force
     }
 
     return $stats
@@ -3422,11 +4726,37 @@ function Get-ExportableDesktopPlayniteGames {
     )
 
     $allowlist = Get-DesktopAppAllowlist -RepoRoot $RepoRoot -AllowlistPath $AllowlistPath
-    $games = Get-PlayniteGamesWithPlayActions -InstallDir $InstallDir -LogAction $LogAction
+    $games = Normalize-PlayniteGamesArray -Games (Get-PlayniteGamesWithPlayActions -InstallDir $InstallDir -LogAction $LogAction)
     $export = New-Object System.Collections.Generic.List[object]
+    $bypassBindings = @()
+    $bypassesPath = ""
+    if (Get-Command Get-BypassShortcutsConfig -ErrorAction SilentlyContinue) {
+        try {
+            $bypassWrapper = Get-BypassShortcutsConfig -RepoRoot $RepoRoot
+            $bypassBindings = @($bypassWrapper.Config.bindings)
+            $bypassesPath = $bypassWrapper.Config.bypassesPath
+        }
+        catch { }
+    }
 
     foreach ($entry in $allowlist) {
-        $match = Find-PlayniteGameForAllowlistExe -Games $games -ExeName $entry.Exe
+        $match = $null
+        $binding = @($bypassBindings) | Where-Object {
+            ($_.nameId -and $entry.NameId -and $_.nameId -ieq $entry.NameId) -or
+            ($_.title -and $entry.Title -and $_.title -ieq $entry.Title)
+        } | Select-Object -First 1
+
+        if ($binding -and $binding.playniteId) {
+            $match = Get-SinglePlayniteGameRecord -Game ($games | Where-Object { $_.Id -ieq $binding.playniteId } | Select-Object -First 1)
+        }
+        if (-not $match -and $binding -and $binding.launchPath) {
+            $match = Get-SinglePlayniteGameRecord -Game ($games | Where-Object {
+                    $_.PrimaryPlayPath -and $_.PrimaryPlayPath -ieq $binding.launchPath
+                } | Select-Object -First 1)
+        }
+        if (-not $match) {
+            $match = Find-PlayniteGameForAllowlistExe -Games $games -ExeName $entry.Exe
+        }
         if (-not $match) {
             if ($LogAction) {
                 & $LogAction "Desktop export skipped (no Playnite match): nameId=$($entry.NameId) exe=$($entry.Exe)" "WARN"
@@ -3434,9 +4764,47 @@ function Get-ExportableDesktopPlayniteGames {
             continue
         }
 
-        if ([string]::IsNullOrWhiteSpace($match.PrimaryPlayPath)) {
+        if ([string]::IsNullOrWhiteSpace($match.PrimaryPlayPath) -and
+            -not (Test-Path -LiteralPath (Join-Path $match.InstallDirectory $entry.Exe))) {
             if ($LogAction) {
                 & $LogAction "Desktop export skipped (no play path): nameId=$($entry.NameId)" "WARN"
+            }
+            continue
+        }
+
+        # Prefer the real game/app exe for Moonlight. Elevate-wrapper play actions point at powershell.exe —
+        # recover allowlist exe under InstallDirectory (or keep PrimaryPlayPath when it already is that exe).
+        $playPath = [string]$match.PrimaryPlayPath
+        $leaf = if ($playPath) { [System.IO.Path]::GetFileName($playPath) } else { '' }
+        if ([string]::IsNullOrWhiteSpace($playPath) -or
+            $leaf -ieq 'powershell.exe' -or
+            $leaf -ieq 'pwsh.exe' -or
+            $leaf -ieq 'wscript.exe' -or
+            $leaf -ieq 'cscript.exe' -or
+            $leaf -ieq 'NextGPU.Launcher.exe' -or
+            $playPath -match '(?i)NextGPU-PlayElevated' -or
+            ($entry.Exe -and $leaf -ine $entry.Exe)) {
+            $candidate = $null
+            if ($match.InstallDirectory -and $entry.Exe) {
+                $candidate = Join-Path $match.InstallDirectory $entry.Exe
+            }
+            if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+                $playPath = $candidate
+            }
+            elseif ($entry.Exe -and $leaf -ine $entry.Exe) {
+                # Keep PrimaryPlayPath only if we could not find allowlist exe (e.g. shortcut/.cmd launchers).
+                if ($leaf -ieq 'powershell.exe' -or $leaf -ieq 'pwsh.exe' -or $leaf -ieq 'wscript.exe' -or $leaf -ieq 'cscript.exe' -or $leaf -ieq 'NextGPU.Launcher.exe') {
+                    if ($LogAction) {
+                        & $LogAction "Desktop export skipped (elevate wrapper, exe missing): nameId=$($entry.NameId) exe=$($entry.Exe) dir=$($match.InstallDirectory)" "WARN"
+                    }
+                    continue
+                }
+            }
+        }
+
+        if ([string]::IsNullOrWhiteSpace($playPath)) {
+            if ($LogAction) {
+                & $LogAction "Desktop export skipped (no resolvable exe): nameId=$($entry.NameId)" "WARN"
             }
             continue
         }
@@ -3445,10 +4813,13 @@ function Get-ExportableDesktopPlayniteGames {
                 Id               = $match.Id
                 GameId           = if ($match.GameId) { $match.GameId } else { $match.Id }
                 Name             = $entry.Title
-                InstallDirectory = $match.InstallDirectory
+                InstallDirectory = if ($match.InstallDirectory) { $match.InstallDirectory } elseif ($match.PrimaryWorkingDir) { $match.PrimaryWorkingDir } else { '' }
                 SourceLabel      = "Desktop"
                 NameId           = $entry.NameId
                 Exe              = $entry.Exe
+                PrimaryPlayPath  = $playPath
+                PrimaryPlayArgs  = ''
+                SkipAclGrant     = [bool]$entry.SkipAclGrant
             })
     }
 
@@ -3598,7 +4969,7 @@ function Show-DesktopAppImportScanModeDialog {
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "Desktop apps - scan scope"
-    $form.Size = New-Object System.Drawing.Size(480, 220)
+    $form.Size = New-Object System.Drawing.Size(480, 240)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $form.MaximizeBox = $false
@@ -3606,28 +4977,28 @@ function Show-DesktopAppImportScanModeDialog {
 
     $label = New-Object System.Windows.Forms.Label
     $label.Location = New-Object System.Drawing.Point(16, 16)
-    $label.Size = New-Object System.Drawing.Size(440, 56)
-    $label.Text = "Import allowlisted desktop apps (Adobe, etc.).`r`nChoose how to search for executables:"
+    $label.Size = New-Object System.Drawing.Size(440, 72)
+    $label.Text = "Import allowlisted desktop apps (Adobe, etc.).`r`nSteam/Epic games are imported separately and are not affected.`r`nChoose how to search for executables:"
     $form.Controls.Add($label)
 
     $btnFolder = New-Object System.Windows.Forms.Button
-    $btnFolder.Location = New-Object System.Drawing.Point(16, 88)
+    $btnFolder.Location = New-Object System.Drawing.Point(16, 100)
     $btnFolder.Size = New-Object System.Drawing.Size(210, 36)
     $btnFolder.Text = "1. Choose drive or folder..."
     $btnFolder.DialogResult = [System.Windows.Forms.DialogResult]::Yes
     $form.Controls.Add($btnFolder)
 
     $btnAllDrives = New-Object System.Windows.Forms.Button
-    $btnAllDrives.Location = New-Object System.Drawing.Point(246, 88)
+    $btnAllDrives.Location = New-Object System.Drawing.Point(246, 100)
     $btnAllDrives.Size = New-Object System.Drawing.Size(210, 36)
     $btnAllDrives.Text = "2. All drives (not system)"
     $btnAllDrives.DialogResult = [System.Windows.Forms.DialogResult]::No
     $form.Controls.Add($btnAllDrives)
 
     $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Location = New-Object System.Drawing.Point(16, 136)
+    $btnCancel.Location = New-Object System.Drawing.Point(16, 148)
     $btnCancel.Size = New-Object System.Drawing.Size(440, 28)
-    $btnCancel.Text = "Skip desktop import"
+    $btnCancel.Text = "Skip desktop import (Steam/Epic still continue)"
     $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $form.Controls.Add($btnCancel)
 
@@ -3651,6 +5022,7 @@ function Resolve-DesktopAppImportScanRoots {
         [string]$ScanPath = "",
         [string]$PickerInitialDirectory = "",
         [string]$RepoRoot = "",
+        [switch]$IncludeSystemDrive,
         [scriptblock]$LogAction
     )
 
@@ -3666,7 +5038,7 @@ function Resolve-DesktopAppImportScanRoots {
     if ($effectiveMode -eq 'Prompt') {
         $choice = Show-DesktopAppImportScanModeDialog
         if (-not $choice) {
-            & $write "Desktop import skipped (no scan option selected)." "WARN"
+            & $write "Desktop import skipped (no scan option selected). Steam/Epic continue." "WARN"
             return @()
         }
         $effectiveMode = $choice
@@ -3691,7 +5063,8 @@ function Resolve-DesktopAppImportScanRoots {
             }
             $folder = Show-PlayniteFolderPicker `
                 -Description "Select drive or folder to scan for allowlisted desktop apps" `
-                -InitialDirectory $initial
+                -InitialDirectory $initial `
+                -AnchorInitialToDriveRoot
         }
         if ([string]::IsNullOrWhiteSpace($folder)) {
             & $write "Desktop import skipped (drive/folder picker cancelled)." "WARN"
@@ -3699,6 +5072,16 @@ function Resolve-DesktopAppImportScanRoots {
         }
         & $write "Desktop scan mode: drive or folder -> $folder"
         return @([System.IO.Path]::GetFullPath($folder))
+    }
+
+    if ($effectiveMode -eq 'AllDrives' -and $IncludeSystemDrive) {
+        $roots = Get-FilesystemDriveScanRoots -ExcludeSystemDrive:$false
+        if ($roots.Count -eq 0) {
+            & $write "Desktop import: no fixed/removable drives found." "WARN"
+            return @()
+        }
+        & $write ("Desktop scan mode: all drives including system ({0}): {1}" -f $roots.Count, ($roots -join ', '))
+        return $roots
     }
 
     if ($effectiveMode -eq 'AllDrives') {
@@ -3732,6 +5115,7 @@ function Invoke-HeadlessDesktopAppImport {
         [string]$AllowlistPath = "",
         [string[]]$ScanRoots = @(),
         [switch]$SkipEverythingInstall,
+        [switch]$IncludeSystemDrive,
         [scriptblock]$LogAction
     )
 
@@ -3739,6 +5123,7 @@ function Invoke-HeadlessDesktopAppImport {
     $script:DesktopImportRepoRoot = $RepoRoot
     $script:DesktopImportUseEverythingSearch = $false
     $script:DesktopImportEverythingOnly = $false
+    $script:DesktopImportIncludeSystemDrive = [bool]$IncludeSystemDrive
 
     if ($SkipEverythingInstall) {
         if ($LogAction) {
@@ -3753,16 +5138,16 @@ function Invoke-HeadlessDesktopAppImport {
                 & $LogAction "Desktop import: using es.exe only (Everything must stay running in tray/service)."
             }
             else {
-                & $LogAction "Desktop import: skipped allowlist search (Everything not reachable via es.exe)." "WARN"
+                & $LogAction "Desktop import: Everything not reachable via es.exe." "WARN"
             }
         }
     }
 
     if ($script:DesktopImportEverythingOnly -and -not $script:DesktopImportUseEverythingSearch) {
         if ($LogAction) {
-            & $LogAction "Desktop import aborted: start Everything (tray or service), then re-run setup or Import-PlayniteDesktopApps.ps1." "WARN"
+            & $LogAction "Desktop import: Everything not reachable; falling back to directory walk (slower)." "WARN"
         }
-        return @{ Added = 0; Updated = 0; Pruned = 0; RootsScanned = 0 }
+        $script:DesktopImportEverythingOnly = $false
     }
 
     $allowlistFile = Ensure-DesktopAppAllowlistFile -RepoRoot $RepoRoot
@@ -3802,6 +5187,7 @@ function Invoke-HeadlessDesktopAppImport {
             -InstallDir $InstallDir `
             -ScanRoot $root `
             -Allowlist $allowlist `
+            -RepoRoot $RepoRoot `
             -LogAction $LogAction
         $totals.Added += $stats.Added
         $totals.Updated += $stats.Updated
@@ -3813,7 +5199,20 @@ function Invoke-HeadlessDesktopAppImport {
     }
 
     $playniteExe = Get-PlayniteDesktopExe -InstallDir $InstallDir
-    Stop-PlayniteApplication -PlayniteExe $playniteExe
+    Stop-PlayniteApplication -PlayniteExe $playniteExe -InstallDir $InstallDir -WaitSeconds 15 -Force
 
     return $totals
 }
+
+try {
+    $gamesAppsCoreRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..') -ErrorAction Stop).Path
+    $gamesAppsManifestScript = Join-Path $gamesAppsCoreRepo 'scripts\maintenance\GamesApps-Manifest.ps1'
+    if (Test-Path -LiteralPath $gamesAppsManifestScript) {
+        if ([string]::IsNullOrWhiteSpace($env:NEXTGPU_REPO_ROOT)) {
+            $env:NEXTGPU_REPO_ROOT = $gamesAppsCoreRepo
+        }
+        . $gamesAppsManifestScript
+        $script:GamesAppsManifestImported = $true
+    }
+}
+catch { }

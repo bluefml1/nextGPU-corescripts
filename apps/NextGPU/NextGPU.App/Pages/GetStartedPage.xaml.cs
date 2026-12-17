@@ -1,8 +1,10 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using NextGPU.App;
 
@@ -17,7 +19,8 @@ public partial class GetStartedPage : Page
         string PrimaryLabel,
         Action PrimaryAction,
         string? SecondaryLabel = null,
-        Action? SecondaryAction = null);
+        Action? SecondaryAction = null,
+        IReadOnlyList<(string Label, Action Action)>? NumberedActions = null);
     private sealed record TroubleItem(
         string Problem,
         string Fix,
@@ -76,7 +79,7 @@ public partial class GetStartedPage : Page
                 "Provision Full Host",
                 "Run the complete NextGPU provisioning flow (services, tasks, Sunshine/Moonlight/tunnel integration).",
                 "Run RegisterMachine",
-                () => RunBatch(@"RegisterMachine_Beta.bat", keepConsoleOpen: true),
+                () => RegisterMachineLauncher.RunWithForm(Window.GetWindow(this), keepConsoleOpen: true),
                 "Open Provisioning Logs",
                 () => NavigateLogs("sunshine-bind.log")),
             new StepItem(
@@ -90,17 +93,22 @@ public partial class GetStartedPage : Page
             new StepItem(
                 "06",
                 "Implement PlayNite",
-                "Run after RegisterMachine (Sunshine must exist). Requires 7-Zip or WinRAR, Steam/Epic games on disk, and optional Everything + config\\playnite\\desktop-apps.allowlist.json. Installs portable PlayNite, imports libraries, exports to Sunshine, and installs PlayNiteWatcher.",
-                "Run PlayNite Setup",
-                () => RunBatch(@"PlayNiteWatcher\Setup-PlayniteSteam.bat", keepConsoleOpen: true),
+                "Run after RegisterMachine (Sunshine must exist). Requires 7-Zip or WinRAR, Steam/Epic games on disk, and optional Everything + config\\playnite\\desktop-apps.allowlist.json. Installs portable PlayNite, imports libraries, exports to Sunshine, installs PlayNiteWatcher, and pushes Moonlight games to AWS from domain.txt.",
                 "Open PlayNite Tab",
-                () => NavigateTo(new PlaynitePage())),
+                () => NavigateTo(new PlaynitePage()),
+                NumberedActions: new List<(string Label, Action Action)>
+                {
+                    ("1. Run Playnite Setup", (Action)(() => RunBatch(@"PlayNiteWatcher\Setup-PlayniteSteam.bat", keepConsoleOpen: true))),
+                    ("2. Setup Games & Apps", (Action)(() => NavigateTo(new SetupGamesAppsPage()))),
+                    ("3. Host admin / Clean Session", (Action)(() => NavigateTo(new BypassPage()))),
+                    ("4. NextGPU Service / Companions", (Action)(() => NavigateTo(new NextGPUServicePage())))
+                }),
             new StepItem(
                 "07",
                 "Verify Host Is Ready",
-                "Verify with this checklist: (1) Sunshine session starts, (2) wallpaper policy is applied, (3) required drivers exist, (4) key services are healthy, (5) U: tenant storage when step 05 completed (log on as nextGPU), (6) Sunshine apps.json includes PlayNite-exported games when step 06 completed, (7) logs show no critical errors.",
-                "Run Wallpaper Verification",
-                () => RunCapture(@"scripts\desktop\Test-WallpaperPolicy.ps1", ""),
+                "Run a full production readiness check across: (1) machine identity & status, (2) cloudflared / moonlight-web / NextGPUService / Sunshine, (3) Sunshine + Moonlight pairing credentials, (4) VDD / VAD / Client Mic drivers, (5) Sunshine scripts & scheduled tasks, (6) rental accounts, (7) Sunshine apps.json & wallpaper.",
+                "Verify Machine Ready for Prod",
+                () => RunCapture(@"scripts\runtime\Test-HostProdReadiness.ps1", "", "Production Readiness Verification"),
                 "Open Logs Page",
                 () => NavigateTo(new LogsPage()))
         };
@@ -148,7 +156,7 @@ public partial class GetStartedPage : Page
                 "Wallpaper is cropped or desktop icons still visible",
                 "Re-apply wallpaper policy and run verification. For Moonlight/VDD cases, start Sunshine in-session so delayed wallpaper apply can run.",
                 "Run Wallpaper Verification",
-                () => RunCapture(@"scripts\desktop\Test-WallpaperPolicy.ps1", "")),
+                () => RunCapture(@"scripts\desktop\Test-WallpaperPolicy.ps1", "", "Wallpaper Verification")),
             new TroubleItem(
                 "Sunshine API restart/TLS error",
                 "Use the in-session launcher and API restart helper; self-signed localhost TLS can cause false failures in raw curl calls.",
@@ -222,23 +230,42 @@ public partial class GetStartedPage : Page
         });
 
         var buttonRow = new StackPanel();
-        var primary = new Button
-        {
-            Content = step.PrimaryLabel,
-            Style = (Style)FindResource("PrimaryButton")
-        };
-        primary.Click += (_, _) => step.PrimaryAction();
-        UiLayoutHelper.AddStretchedAction(buttonRow, primary);
 
-        if (step.SecondaryLabel is not null && step.SecondaryAction is not null)
+        if (step.NumberedActions is not null)
         {
-            var sec = new Button
+            for (var i = 0; i < step.NumberedActions.Count; i++)
             {
-                Content = step.SecondaryLabel,
-                Style = (Style)FindResource("SecondaryButton")
+                var (label, action) = step.NumberedActions[i];
+                var numBtn = new Button
+                {
+                    Content = label,
+                    Style = (Style)FindResource(i == 0 ? "PrimaryButton" : "SecondaryButton"),
+                    Margin = new Thickness(0, 0, 0, 8)
+                };
+                numBtn.Click += (_, _) => action();
+                UiLayoutHelper.AddStretchedAction(buttonRow, numBtn);
+            }
+        }
+        else
+        {
+            var primary = new Button
+            {
+                Content = step.PrimaryLabel,
+                Style = (Style)FindResource("PrimaryButton")
             };
-            sec.Click += (_, _) => step.SecondaryAction();
-            UiLayoutHelper.AddStretchedAction(buttonRow, sec);
+            primary.Click += (_, _) => step.PrimaryAction();
+            UiLayoutHelper.AddStretchedAction(buttonRow, primary);
+
+            if (step.SecondaryLabel is not null && step.SecondaryAction is not null)
+            {
+                var sec = new Button
+                {
+                    Content = step.SecondaryLabel,
+                    Style = (Style)FindResource("SecondaryButton")
+                };
+                sec.Click += (_, _) => step.SecondaryAction();
+                UiLayoutHelper.AddStretchedAction(buttonRow, sec);
+            }
         }
 
         stack.Children.Add(buttonRow);
@@ -368,16 +395,197 @@ public partial class GetStartedPage : Page
         ShowResult(r);
     }
 
-    private void RunCapture(string relativePath, string args)
+    private async void RunCapture(string relativePath, string args, string title = "Verification Results")
     {
         if (App.Session.Scripts is null)
         {
             MessageBox.Show("Repo not configured.", "NextGPU");
             return;
         }
-        var r = App.Session.Scripts.RunPowerShellCapture(relativePath, args);
-        MessageBox.Show(r.Message, r.Success ? "Output" : "Error", MessageBoxButton.OK,
-            r.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+
+        var scripts = App.Session.Scripts;
+        var prevCursor = Mouse.OverrideCursor;
+        Mouse.OverrideCursor = Cursors.Wait;
+        (bool Success, string Message) result;
+        try
+        {
+            result = await Task.Run(() => scripts.RunPowerShellCapture(relativePath, args));
+        }
+        finally
+        {
+            Mouse.OverrideCursor = prevCursor;
+        }
+
+        ShowCaptureResultsDialog(title, result.Success, result.Message);
+    }
+
+    private void ShowCaptureResultsDialog(string title, bool success, string output)
+    {
+        var text = string.IsNullOrWhiteSpace(output) ? "(no output)" : output;
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+
+        int okCount = 0, warnCount = 0, failCount = 0;
+        var outputPanel = new StackPanel { Margin = new Thickness(12) };
+
+        var okBrush = (Brush)FindResource("OkBrush");
+        var warnBrush = (Brush)FindResource("WarnBrush");
+        var errBrush = (Brush)FindResource("ErrBrush");
+        var accentBrush = (Brush)FindResource("AccentBrush");
+        var defaultBrush = new SolidColorBrush(Color.FromRgb(220, 224, 232));
+
+        foreach (var rawLine in lines)
+        {
+            var trimmed = rawLine.TrimStart();
+            Brush lineBrush = defaultBrush;
+            FontWeight weight = FontWeights.Normal;
+            var margin = new Thickness(0, 1, 0, 1);
+
+            if (trimmed.StartsWith("[OK]", StringComparison.OrdinalIgnoreCase))
+            {
+                okCount++;
+                lineBrush = okBrush;
+            }
+            else if (trimmed.StartsWith("[WARN]", StringComparison.OrdinalIgnoreCase))
+            {
+                warnCount++;
+                lineBrush = warnBrush;
+            }
+            else if (trimmed.StartsWith("[FAIL]", StringComparison.OrdinalIgnoreCase))
+            {
+                failCount++;
+                lineBrush = errBrush;
+                weight = FontWeights.SemiBold;
+            }
+            else if (trimmed.StartsWith("===", StringComparison.Ordinal))
+            {
+                lineBrush = accentBrush;
+                weight = FontWeights.SemiBold;
+                margin = new Thickness(0, 8, 0, 2);
+            }
+
+            outputPanel.Children.Add(new TextBlock
+            {
+                Text = rawLine,
+                Foreground = lineBrush,
+                FontWeight = weight,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 12.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = margin
+            });
+        }
+
+        string statusText;
+        Brush statusBrush;
+        if (failCount > 0 || !success)
+        {
+            statusText = $"Issues found — {okCount} OK, {warnCount} Warn, {failCount} Fail";
+            statusBrush = errBrush;
+        }
+        else if (warnCount > 0)
+        {
+            statusText = $"Passed with warnings — {okCount} OK, {warnCount} Warn";
+            statusBrush = warnBrush;
+        }
+        else
+        {
+            statusText = okCount > 0 ? $"All checks passed — {okCount} OK" : "Completed";
+            statusBrush = okBrush;
+        }
+
+        var dlg = new Window
+        {
+            Title = title,
+            Width = 760,
+            Height = 520,
+            MinWidth = 480,
+            MinHeight = 320,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = Window.GetWindow(this),
+            Background = (Brush)FindResource("BgBrush")
+        };
+
+        var root = new Grid { Margin = new Thickness(16) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        header.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = Brushes.White
+        });
+        header.Children.Add(new TextBlock
+        {
+            Text = statusText,
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = statusBrush,
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+        Grid.SetRow(header, 0);
+        root.Children.Add(header);
+
+        var scrollBorder = new Border
+        {
+            Background = (Brush)FindResource("CardBrush"),
+            CornerRadius = new CornerRadius(6),
+            Child = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = outputPanel
+            }
+        };
+        Grid.SetRow(scrollBorder, 1);
+        root.Children.Add(scrollBorder);
+
+        var buttonRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+
+        var copyBtn = new Button
+        {
+            Content = "Copy Output",
+            Style = (Style)FindResource("GhostButton"),
+            Padding = new Thickness(14, 6, 14, 6),
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        copyBtn.Click += async (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                copyBtn.Content = "Copied!";
+                await Task.Delay(1500);
+                copyBtn.Content = "Copy Output";
+            }
+            catch { }
+        };
+
+        var closeBtn = new Button
+        {
+            Content = "Close",
+            Style = (Style)FindResource("PrimaryButton"),
+            Padding = new Thickness(18, 6, 18, 6),
+            IsDefault = true,
+            IsCancel = true
+        };
+        closeBtn.Click += (_, _) => dlg.Close();
+
+        buttonRow.Children.Add(copyBtn);
+        buttonRow.Children.Add(closeBtn);
+        Grid.SetRow(buttonRow, 2);
+        root.Children.Add(buttonRow);
+
+        dlg.Content = root;
+        dlg.ShowDialog();
     }
 
     private static void ShowResult((bool Success, string Message) result)

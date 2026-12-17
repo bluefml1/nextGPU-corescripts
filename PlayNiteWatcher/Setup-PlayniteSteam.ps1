@@ -5,10 +5,10 @@
 .DESCRIPTION
     Downloads official Playnite portable (e.g. 10.55.7z from GitHub) into a folder you choose.
     Extraction supports .zip/.7z/.rar using available tools (built-in ZIP, 7-Zip, or WinRAR/UnRAR).
+    If 7-Zip is missing, setup installs it automatically (winget, then silent EXE from 7-zip.org).
     Install path is saved to PlayniteInstall.path in this repo folder.
     Library and settings live in the install folder - all Windows users share the same Playnite when using that path.
-    Default run: portable install, Steam/Epic disk-scan config, and --updatelibraries only.
-    Steam discovery: machine registry/paths first, then R2 sync manifest (sync-games-apps-downloaded.txt).
+    Default run: portable install, Steam/Epic disk-scan config, --updatelibraries, and --updatemetadata (covers). Use -SkipMetadata to skip artwork.
     Sunshine/Moonlight export and PlayNiteWatcher are separate; use -WithSunshine to include them in setup.
 .PARAMETER WithSunshine
     Also run headless Sunshine export and PlayNiteWatcher install (and copy SunshineAppExport when -FullSetup).
@@ -17,7 +17,9 @@
 .PARAMETER FullSetup
     Same as default plus Steam path detect and library/games.db stats. Sunshine extension/export only with -WithSunshine.
 .PARAMETER SkipLibraryUpdate
-    Do not run --updatelibraries.
+    Do not run --updatelibraries / --updatemetadata.
+.PARAMETER SkipMetadata
+    Run --updatelibraries without --updatemetadata (faster; no covers).
 .PARAMETER SkipSunshineExport
     Do not run Export-SunshineFromPlaynite.ps1.
 .PARAMETER SkipWatcherInstall
@@ -36,6 +38,7 @@
     Do not remove AppData junctions, installer artifacts, or obsolete PlayniteProfile.path.
 .PARAMETER SkipDesktopImport
     Do not run headless desktop app import from desktop-apps.allowlist.json (default: run when -WithSunshine).
+    Does NOT skip Steam/Epic library update or Steam/Epic Sunshine export — only allowlisted desktop apps (Adobe, etc.).
 .PARAMETER AllowlistPath
     Path to desktop-apps.allowlist.json (default: config\playnite\desktop-apps.allowlist.json).
 .PARAMETER DesktopImportScanMode
@@ -52,6 +55,7 @@ param(
     [switch]$SkipInstall,
     [switch]$FullSetup,
     [switch]$SkipLibraryUpdate,
+    [switch]$SkipMetadata,
     [switch]$WithSunshine,
     [switch]$SkipSunshineExport,
     [switch]$SkipWatcherInstall,
@@ -69,7 +73,7 @@ param(
     [string]$DesktopImportScanMode = "Prompt",
     [string]$DesktopScanPath = "",
     [switch]$SkipEverythingInstall,
-    [int]$MaxWaitMinutes = 15
+    [int]$MaxWaitMinutes = 20
 )
 
 $ErrorActionPreference = "Stop"
@@ -107,6 +111,8 @@ else {
 
 $script:RunSunshinePipeline = (-not $SkipSunshineExport) -or (-not $SkipWatcherInstall)
 $script:RunDesktopImport = (-not $SkipDesktopImport)
+# Skip desktop on Sunshine export when desktop import was skipped/cancelled; Steam/Epic still export.
+$script:SkipDesktopAppsOnExport = (-not $script:RunDesktopImport)
 
 $script:SteamPluginId = "CB91DFC9-B977-43BF-8E70-55F46E410FAB"
 $script:EpicPluginId = "00000002-DBD1-46C6-B5D0-B1BA559D10E4"
@@ -474,6 +480,13 @@ function Expand-PlaynitePortableArchive {
         $extractor = Get-WinRarExecutable
     }
     if (-not $extractor) {
+        Write-SetupLog 'No archive extractor found; installing 7-Zip...'
+        $extractor = Ensure-7ZipExecutable -LogAction {
+            param([string]$Message, [string]$Level = 'INFO')
+            Write-SetupLog $Message $Level
+        }
+    }
+    if (-not $extractor) {
         throw "No archive extractor found. Install 7-Zip or WinRAR/UnRAR to extract .zip/.7z/.rar archives."
     }
 
@@ -645,6 +658,47 @@ function Set-PlayniteAppDataFromInstallDir {
     param([string]$InstallDir)
     $script:PlayniteAppData = Get-PlayniteDataDirectory -InstallDir $InstallDir
     Write-SetupLog "Playnite data directory (portable): $script:PlayniteAppData"
+}
+
+function Get-SteamInstallPathFromRegistry {
+    $paths = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam",
+        "HKLM:\SOFTWARE\Valve\Steam"
+    )
+    foreach ($keyPath in $paths) {
+        try {
+            $installPath = (Get-ItemProperty -LiteralPath $keyPath -Name InstallPath -ErrorAction Stop).InstallPath
+            if ($installPath -and (Test-Path (Join-Path $installPath "steam.exe"))) {
+                return $installPath.TrimEnd('\')
+            }
+        }
+        catch { }
+    }
+    return $null
+}
+
+function Resolve-SteamInstallPath {
+    param([string]$OverridePath)
+    if (-not [string]::IsNullOrWhiteSpace($OverridePath) -and (Test-Path (Join-Path $OverridePath "steam.exe"))) {
+        return $OverridePath.TrimEnd('\')
+    }
+
+    $prefer = ''
+    if ($script:PlayniteAppData) { $prefer = $script:PlayniteAppData }
+    elseif ($script:PlayNiteWatcherRepoRoot) {
+        $prefer = Resolve-PlayniteInstallPathFromConfig -RepoRoot $script:PlayNiteWatcherRepoRoot -OverrideDir ''
+    }
+
+    $steamExe = $null
+    if (Get-Command Resolve-NextGpuSteamExePath -ErrorAction SilentlyContinue) {
+        $steamExe = Resolve-NextGpuSteamExePath -PreferNearPath $prefer
+    }
+    if (-not $steamExe) {
+        $fromReg = Get-SteamInstallPathFromRegistry
+        if ($fromReg) { return $fromReg }
+        return $null
+    }
+    return (Split-Path -Parent $steamExe)
 }
 
 function Merge-JsonSettingsFile {
@@ -845,31 +899,27 @@ function Start-PlayniteLibraryUpdate {
     param(
         [string]$PlayniteExe,
         [int]$WaitMinutes,
-        [string]$SteamInstallPathParam = ""
+        [switch]$SkipMetadata
     )
 
-    Write-SetupLog "Start-PlayniteLibraryUpdate: waiting up to $WaitMinutes minute(s) for Steam/Epic import in playnite.log"
-
-    $steamLog = { param($Message, $Level) Write-SetupLog $Message $Level }
-    $steamResolved = Ensure-PlayniteSteamForLibraryScan `
-        -WatcherRoot $script:PlayNiteWatcherRepoRoot `
-        -OverridePath $SteamInstallPathParam `
-        -LogAction $steamLog
-    if ($steamResolved) {
-        Write-SetupLog "Steam ready for library scan ($($steamResolved.Source)): $($steamResolved.Path)"
-    }
+    Write-SetupLog "Start-PlayniteLibraryUpdate: waiting up to $WaitMinutes minute(s) for Steam/Epic import$(if (-not $SkipMetadata) { ' + metadata' }) in playnite.log"
 
     Stop-PlayniteProcess -PlayniteExe $PlayniteExe
 
     $playniteLog = Join-Path $script:PlayniteAppData "playnite.log"
     $startedAfter = Get-Date
     $args = @("--startdesktop", "--hidesplashscreen", "--updatelibraries")
+    if (-not $SkipMetadata) {
+        $args += "--updatemetadata"
+        Write-SetupLog "Metadata pass enabled (--updatemetadata). Large libraries can take many minutes."
+    }
     Write-SetupLog "Starting library update: $PlayniteExe $($args -join ' ')"
     Start-PlayniteProcess -PlayniteExe $PlayniteExe -ArgumentList $args | Out-Null
 
     $logAction = { param($Message, $Level) Write-SetupLog $Message $Level }
+    $waitMeta = -not $SkipMetadata
     $importOk = Wait-PlayniteLibraryImportInLog -LogPath $playniteLog -StartedAfter $startedAfter `
-        -TimeoutMinutes $WaitMinutes -LogAction $logAction
+        -TimeoutMinutes $WaitMinutes -LogAction $logAction -WaitForMetadata:$waitMeta
 
     Stop-PlayniteProcess -PlayniteExe $PlayniteExe
 
@@ -904,7 +954,8 @@ function Invoke-HeadlessSunshinePipeline {
     param(
         [string]$PlayniteInstallDirParam,
         [string]$SunshineConfigDirParam,
-        [string]$AllowlistPathParam = ""
+        [string]$AllowlistPathParam = "",
+        [switch]$SkipDesktopApps
     )
 
     $exportScript = Join-Path $script:PlayNiteWatcherRepoRoot "Export-SunshineFromPlaynite.ps1"
@@ -915,7 +966,12 @@ function Invoke-HeadlessSunshinePipeline {
         if (-not (Test-Path -LiteralPath $exportScript)) {
             throw "Missing script: $exportScript"
         }
-        Write-SetupLog "Running headless Sunshine export (in-process)..."
+        if ($SkipDesktopApps) {
+            Write-SetupLog "Running headless Sunshine export (Steam/Epic only; desktop apps skipped)..."
+        }
+        else {
+            Write-SetupLog "Running headless Sunshine export (Steam/Epic + desktop)..."
+        }
         if (-not (Get-Command Invoke-SunshineExportFromPlaynite -ErrorAction SilentlyContinue)) {
             . $exportScript
         }
@@ -929,7 +985,9 @@ function Invoke-HeadlessSunshinePipeline {
         if (-not [string]::IsNullOrWhiteSpace($AllowlistPathParam)) {
             $exportParams.AllowlistPath = $AllowlistPathParam
         }
-        $exportParams.SkipWatcherInstall = $true
+        if ($SkipDesktopApps) {
+            $exportParams.SkipDesktopApps = $true
+        }
         Invoke-SunshineExportFromPlaynite @exportParams
     }
     else {
@@ -990,7 +1048,8 @@ function Invoke-SetupDesktopAppImport {
         -LogAction $logAction
 
     if (-not $scanRoots -or $scanRoots.Count -eq 0) {
-        Write-SetupLog "Desktop allowlist import: no scan roots; skipped."
+        Write-SetupLog "Desktop allowlist import: no scan roots; skipped (Steam/Epic library update and export still run)."
+        $script:SkipDesktopAppsOnExport = $true
         return
     }
 
@@ -1006,6 +1065,58 @@ function Invoke-SetupDesktopAppImport {
             $result.RootsScanned, $result.Added, $result.Updated)
 }
 
+function Invoke-RegisterPlayniteLogonTask {
+    param([string]$PlayniteInstallDirParam = '')
+
+    if (-not (Test-IsAdministrator)) {
+        Write-SetupLog "Skipped Playnite logon task registration (requires elevated setup)." "WARN"
+        return
+    }
+
+    $registerScript = Join-Path $script:PlayNiteWatcherRepoRoot 'Register-PlayniteLogonTask.ps1'
+    if (-not (Test-Path -LiteralPath $registerScript)) {
+        Write-SetupLog "Register-PlayniteLogonTask.ps1 not found: $registerScript" "WARN"
+        return
+    }
+
+    try {
+        $regParams = @{}
+        if (-not [string]::IsNullOrWhiteSpace($PlayniteInstallDirParam)) {
+            $regParams.PlayniteInstallDir = $PlayniteInstallDirParam
+        }
+        & $registerScript @regParams
+        Write-SetupLog "Registered nextGPU-PlayniteLogon (Playnite starts at user logon)."
+    }
+    catch {
+        Write-SetupLog "Playnite logon task registration failed: $($_.Exception.Message)" "WARN"
+    }
+}
+
+function Invoke-ApplyPlayniteElevatedPlayActions {
+    param([string]$PlayniteInstallDirParam = '')
+
+    $applyScript = Join-Path $script:PlayNiteWatcherRepoRoot 'Apply-PlayniteElevatedPlayActions.ps1'
+    if (-not (Test-Path -LiteralPath $applyScript)) {
+        Write-SetupLog "Apply-PlayniteElevatedPlayActions.ps1 not found: $applyScript" "WARN"
+        return
+    }
+
+    try {
+        $applyParams = @{}
+        if (-not [string]::IsNullOrWhiteSpace($PlayniteInstallDirParam)) {
+            $applyParams.PlayniteInstallDir = $PlayniteInstallDirParam
+        }
+        if (-not [string]::IsNullOrWhiteSpace($AllowlistPath)) {
+            $applyParams.AllowlistPath = $AllowlistPath
+        }
+        & $applyScript @applyParams
+        Write-SetupLog "Applied elevated Play actions (Steam always; Desktop runAsAdmin/@ADMIN)."
+    }
+    catch {
+        Write-SetupLog "Apply elevated Play actions failed: $($_.Exception.Message)" "WARN"
+    }
+}
+
 function Show-DiskScanNextSteps {
     param(
         [string]$PlayniteExe,
@@ -1015,7 +1126,9 @@ function Show-DiskScanNextSteps {
     $text = @"
 === Setup complete (Playnite) ===
 Playnite path: $PlayniteExe
+Logon task: nextGPU-PlayniteLogon (elevated Playnite as NextGPU-Admin via NextGPUService)
 Re-scan after new installs: .\Update-PlayniteLibraries.ps1
+Playnite folder: volume Users RX only — do not grant nextGPU Modify; UI is Always elevated
 Optional online library sync: Add-ons - Extension settings - Libraries - Steam/Epic - Log in
 "@
     if ($script:RunDesktopImport) {
@@ -1025,10 +1138,18 @@ Desktop apps: imported from config\playnite\desktop-apps.allowlist.json (Everyth
 "@
     }
     if ($script:RunSunshinePipeline) {
-        $text += @"
+        if ($script:SkipDesktopAppsOnExport) {
+            $text += @"
+
+Sunshine/Moonlight (ran during setup): Steam/Epic export and PlayNiteWatcher install completed (desktop apps skipped).
+"@
+        }
+        else {
+            $text += @"
 
 Sunshine/Moonlight (ran during setup): desktop + Steam/Epic export and PlayNiteWatcher install completed.
 "@
+        }
     }
     else {
         $text += @"
@@ -1057,10 +1178,12 @@ try {
     Write-SetupLog "Parameters: SkipInstall=$SkipInstall FullSetup=$FullSetup SkipLegacyCleanup=$SkipLegacyCleanup PickInstallFolder=$PickInstallFolder"
 
     if (-not $FullSetup) {
-        $script:SetupStepTotal = 6
+        $script:SetupStepTotal = 7
         if ($script:RunDesktopImport) { $script:SetupStepTotal++ }
+        $script:SetupStepTotal++ # Apply elevated Play actions (Steam + Desktop Admin)
         if (-not $SkipSunshineExtension) { $script:SetupStepTotal++ }
         if ($script:RunSunshinePipeline) { $script:SetupStepTotal++ }
+        $script:SetupStepTotal++ # Register Playnite logon task
         if ($LaunchPlaynite) { $script:SetupStepTotal++ }
         $step = 1
 
@@ -1089,6 +1212,17 @@ try {
         Set-PlayniteAppDataFromInstallDir -InstallDir $playniteDir
         Write-SetupLog "Using Playnite executable: $playniteExe"
 
+        Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Reset Playnite ACL to volume inherit (elevated Playnite only)"
+        $step++
+        $aclOk = Reset-PlayniteToVolumeRentalAcl -InstallDir $playniteDir -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
+        if (-not $aclOk) {
+            Write-SetupLog "Playnite ACL reset failed or skipped (requires elevated setup)." "WARN"
+        }
+        $steamAclOk = Grant-PlayniteSteamUserAcl -InstallDir $playniteDir -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
+        if (-not $steamAclOk) {
+            Write-SetupLog "Playnite nextGPU-steam ACL grant failed or skipped (ensure nextGPU-steam exists and setup is elevated)." "WARN"
+        }
+
         Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Write disk-scan Steam/Epic plugin config"
         $step++
         Set-PlayniteBootstrapConfig -SteamUserIdParam $SteamUserId -SteamApiKeyParam $SteamApiKey
@@ -1108,7 +1242,7 @@ try {
             Write-SetupLog "Skipped (-SkipLibraryUpdate)."
         }
         else {
-            Start-PlayniteLibraryUpdate -PlayniteExe $playniteExe -WaitMinutes $MaxWaitMinutes -SteamInstallPathParam $SteamInstallPath
+            Start-PlayniteLibraryUpdate -PlayniteExe $playniteExe -WaitMinutes $MaxWaitMinutes -SkipMetadata:$SkipMetadata
         }
         Stop-PlayniteProcess -PlayniteExe $playniteExe
 
@@ -1123,8 +1257,13 @@ try {
                 -SkipEverythingInstallParam:$SkipEverythingInstall
         }
         else {
-            Write-SetupLog "Skipped desktop allowlist import (-SkipDesktopImport or setup without -WithSunshine)."
+            Write-SetupLog "Skipped desktop allowlist import (-SkipDesktopImport). Steam/Epic library update and Sunshine export still run."
         }
+
+        Stop-PlayniteProcess -PlayniteExe $playniteExe
+        Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Apply elevated Play actions (Steam + Desktop Admin)"
+        $step++
+        Invoke-ApplyPlayniteElevatedPlayActions -PlayniteInstallDirParam $playniteDir
 
         if (-not $SkipSunshineExtension) {
             Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Copy Sunshine App Export extension"
@@ -1138,11 +1277,15 @@ try {
         if ($script:RunSunshinePipeline) {
             Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Export to Sunshine and install PlayNiteWatcher"
             $step++
-            Invoke-HeadlessSunshinePipeline -PlayniteInstallDirParam $playniteDir -SunshineConfigDirParam $SunshineConfigDir -AllowlistPathParam $AllowlistPath
+            Invoke-HeadlessSunshinePipeline -PlayniteInstallDirParam $playniteDir -SunshineConfigDirParam $SunshineConfigDir -AllowlistPathParam $AllowlistPath -SkipDesktopApps:$script:SkipDesktopAppsOnExport
         }
         else {
             Write-SetupLog "Skipped Sunshine/Moonlight steps (use -WithSunshine to include export + PlayNiteWatcher)."
         }
+
+        Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Register elevated Playnite logon task"
+        $step++
+        Invoke-RegisterPlayniteLogonTask -PlayniteInstallDirParam $playniteDir
 
         Stop-PlayniteProcess -PlayniteExe $playniteExe
         Write-SetupLog "Ensured Playnite is closed so games.db is not locked (only one instance may use the library)."
@@ -1163,10 +1306,12 @@ try {
         Write-SetupLog "Playnite setup completed. All users launch: $playniteExe" "INFO"
     }
     else {
-        $script:SetupStepTotal = 8
+        $script:SetupStepTotal = 9
         if ($script:RunDesktopImport) { $script:SetupStepTotal++ }
+        $script:SetupStepTotal++ # Apply elevated Play actions (Steam + Desktop Admin)
         if (-not $SkipSunshineExtension) { $script:SetupStepTotal++ }
         if ($script:RunSunshinePipeline) { $script:SetupStepTotal++ }
+        $script:SetupStepTotal++ # Register Playnite logon task
         $step = 1
 
         Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Resolve Playnite portable install folder"
@@ -1178,15 +1323,12 @@ try {
 
         Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Detect Steam"
         $step++
-        $steamResolved = Ensure-PlayniteSteamForLibraryScan `
-            -WatcherRoot $script:PlayNiteWatcherRepoRoot `
-            -OverridePath $SteamInstallPath `
-            -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
-        if ($steamResolved) {
-            Write-SetupLog "Steam install path ($($steamResolved.Source)): $($steamResolved.Path)"
+        $steamPath = Resolve-SteamInstallPath -OverridePath $SteamInstallPath
+        if ($steamPath) {
+            Write-SetupLog "Steam install path: $steamPath"
         }
         else {
-            Write-SetupLog "Steam not detected on machine or in R2 manifest. Installed-game import may be limited." "WARN"
+            Write-SetupLog "Steam not detected. Installed-game import may be limited." "WARN"
         }
 
         Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Install Playnite portable"
@@ -1207,6 +1349,17 @@ try {
         Set-PlayniteAppDataFromInstallDir -InstallDir $playniteDir
         Write-SetupLog "Using Playnite executable: $playniteExe"
 
+        Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Reset Playnite ACL to volume inherit (elevated Playnite only)"
+        $step++
+        $aclOk = Reset-PlayniteToVolumeRentalAcl -InstallDir $playniteDir -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
+        if (-not $aclOk) {
+            Write-SetupLog "Playnite ACL reset failed or skipped (requires elevated setup)." "WARN"
+        }
+        $steamAclOk = Grant-PlayniteSteamUserAcl -InstallDir $playniteDir -LogAction { param($Message, $Level) Write-SetupLog $Message $Level }
+        if (-not $steamAclOk) {
+            Write-SetupLog "Playnite nextGPU-steam ACL grant failed or skipped (ensure nextGPU-steam exists and setup is elevated)." "WARN"
+        }
+
         Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Write disk-scan Steam/Epic plugin config"
         $step++
         Set-PlayniteBootstrapConfig -SteamUserIdParam $SteamUserId -SteamApiKeyParam $SteamApiKey
@@ -1226,7 +1379,7 @@ try {
             Write-SetupLog "Skipped (-SkipLibraryUpdate)."
         }
         else {
-            Start-PlayniteLibraryUpdate -PlayniteExe $playniteExe -WaitMinutes $MaxWaitMinutes -SteamInstallPathParam $SteamInstallPath
+            Start-PlayniteLibraryUpdate -PlayniteExe $playniteExe -WaitMinutes $MaxWaitMinutes -SkipMetadata:$SkipMetadata
         }
         Stop-PlayniteProcess -PlayniteExe $playniteExe
 
@@ -1252,8 +1405,13 @@ try {
                 -SkipEverythingInstallParam:$SkipEverythingInstall
         }
         else {
-            Write-SetupLog "Skipped desktop allowlist import (-SkipDesktopImport or setup without -WithSunshine)."
+            Write-SetupLog "Skipped desktop allowlist import (-SkipDesktopImport or setup without -WithSunshine). Steam/Epic library update and Sunshine export still run."
         }
+
+        Stop-PlayniteProcess -PlayniteExe $playniteExe
+        Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Apply elevated Play actions (Steam + Desktop Admin)"
+        $step++
+        Invoke-ApplyPlayniteElevatedPlayActions -PlayniteInstallDirParam $playniteDir
 
         Show-DiskScanNextSteps -PlayniteExe $playniteExe -Stats $stats
 
@@ -1269,11 +1427,15 @@ try {
         if ($script:RunSunshinePipeline) {
             Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Export to Sunshine and install PlayNiteWatcher"
             $step++
-            Invoke-HeadlessSunshinePipeline -PlayniteInstallDirParam $playniteDir -SunshineConfigDirParam $SunshineConfigDir -AllowlistPathParam $AllowlistPath
+            Invoke-HeadlessSunshinePipeline -PlayniteInstallDirParam $playniteDir -SunshineConfigDirParam $SunshineConfigDir -AllowlistPathParam $AllowlistPath -SkipDesktopApps:$script:SkipDesktopAppsOnExport
         }
         else {
             Write-SetupLog "Skipped Sunshine/Moonlight steps (use -WithSunshine to include export + PlayNiteWatcher)."
         }
+
+        Write-SetupStep -Step $step -Total $script:SetupStepTotal -Name "Register elevated Playnite logon task"
+        $step++
+        Invoke-RegisterPlayniteLogonTask -PlayniteInstallDirParam $playniteDir
 
         Stop-PlayniteProcess -PlayniteExe $playniteExe
         Write-SetupLog "Ensured Playnite is closed so games.db is not locked (only one instance may use the library)."

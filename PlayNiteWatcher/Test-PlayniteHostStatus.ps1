@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Verify PlayNite host readiness for Moonlight streaming. Outputs JSON for NextGPU UI.
@@ -33,11 +33,86 @@ function New-StatusCheck {
 }
 
 function Get-SteamManifestCount {
-    param([string]$SteamPath)
+    param(
+        [string]$SteamPath,
+        [switch]$AllLibraries
+    )
     if ([string]::IsNullOrWhiteSpace($SteamPath)) { return 0 }
-    $steamApps = Join-Path $SteamPath 'steamapps'
-    if (-not (Test-Path -LiteralPath $steamApps)) { return 0 }
-    return @(Get-ChildItem -LiteralPath $steamApps -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue).Count
+    if (-not $AllLibraries) {
+        $steamApps = Join-Path $SteamPath 'steamapps'
+        if (-not (Test-Path -LiteralPath $steamApps)) { return 0 }
+        return @(Get-ChildItem -LiteralPath $steamApps -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue).Count
+    }
+    $stats = Get-SteamLibraryManifestStats -SteamPath $SteamPath
+    return [int]$stats.Mounted
+}
+
+function Get-SteamLibraryManifestStats {
+    <#
+        Counts appmanifest_*.acf under the primary Steam steamapps and every library in libraryfolders.vdf.
+        Offline / missing drive letters are tracked but not counted in Mounted.
+    #>
+    param([string]$SteamPath)
+
+    $result = [ordered]@{
+        Primary           = 0
+        Mounted           = 0
+        LibrariesMounted  = 0
+        LibrariesOffline  = 0
+        LibraryRoots      = New-Object System.Collections.Generic.List[string]
+    }
+    if ([string]::IsNullOrWhiteSpace($SteamPath)) { return [pscustomobject]$result }
+
+    $roots = New-Object System.Collections.Generic.List[string]
+    $primaryRoot = $SteamPath.TrimEnd('\')
+    [void]$roots.Add($primaryRoot)
+
+    $vdf = Join-Path $SteamPath 'steamapps\libraryfolders.vdf'
+    if (Test-Path -LiteralPath $vdf) {
+        $raw = Get-Content -LiteralPath $vdf -Raw -ErrorAction SilentlyContinue
+        if ($raw) {
+            $matches = [regex]::Matches($raw, '"path"\s+"([^"]+)"')
+            foreach ($m in $matches) {
+                $lib = ($m.Groups[1].Value -replace '\\\\', '\')
+                if ([string]::IsNullOrWhiteSpace($lib)) { continue }
+                $lib = $lib.TrimEnd('\')
+                $dup = $false
+                foreach ($existing in $roots) {
+                    if ($existing -ieq $lib) { $dup = $true; break }
+                }
+                if (-not $dup) { [void]$roots.Add($lib) }
+            }
+        }
+    }
+
+    foreach ($root in $roots) {
+        $drive = $null
+        try { $drive = [System.IO.Path]::GetPathRoot($root) } catch { $drive = $null }
+        $driveReady = $false
+        if ($drive) {
+            try { $driveReady = [System.IO.Directory]::Exists($drive) } catch { $driveReady = $false }
+        }
+        if (-not $driveReady) {
+            $result.LibrariesOffline++
+            continue
+        }
+
+        $steamApps = Join-Path $root 'steamapps'
+        if (-not (Test-Path -LiteralPath $steamApps)) {
+            $result.LibrariesOffline++
+            continue
+        }
+
+        $count = @(Get-ChildItem -LiteralPath $steamApps -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue).Count
+        $result.Mounted += $count
+        $result.LibrariesMounted++
+        [void]$result.LibraryRoots.Add(("$root ($count)"))
+        if ($root -ieq $primaryRoot) {
+            $result.Primary = $count
+        }
+    }
+
+    return [pscustomobject]$result
 }
 
 function Get-EpicManifestCount {
@@ -118,7 +193,12 @@ $installDir = $null
 $steamResolved = Resolve-PlayniteSteamInstallPath -WatcherRoot $scriptRoot
 $steamPath = if ($steamResolved) { $steamResolved.Path } else { $null }
 $steamSource = if ($steamResolved) { $steamResolved.Source } else { '' }
-$steamManifestCount = Get-SteamManifestCount -SteamPath $steamPath
+$steamManifestCount = 0
+$steamLibraryStats = $null
+if ($steamPath) {
+    $steamLibraryStats = Get-SteamLibraryManifestStats -SteamPath $steamPath
+    $steamManifestCount = [int]$steamLibraryStats.Mounted
+}
 $stats = @{ TotalGames = 0; SteamGames = 0; EpicGames = 0; DbExists = $false }
 
 try {
@@ -156,6 +236,24 @@ else {
     [void]$checks.Add((New-StatusCheck -Id 'P3' -Name 'Portable layout' -Status 'Fail' -Detail 'Install path unknown' -FixAction 'FullSetup' -FixLabel 'Run Full PlayNite Setup'))
 }
 
+# P7 ΓÇö rental ACL on portable install folder (BUILTIN\Users Modify for nextGPU)
+if ($installDir) {
+    $aclStatus = Get-PlayniteRentalAclStatus -InstallDir $installDir
+    if ($aclStatus.Granted) {
+        $p7Detail = $aclStatus.Detail
+        if (-not $aclStatus.CurrentWrite) {
+            $p7Detail += ' (current user cannot write; re-run grant elevated if needed)'
+        }
+        [void]$checks.Add((New-StatusCheck -Id 'P7' -Name 'Rental write access' -Status 'Pass' -Detail $p7Detail))
+    }
+    else {
+        [void]$checks.Add((New-StatusCheck -Id 'P7' -Name 'Rental write access' -Status 'Fail' -Detail $aclStatus.Detail -FixAction 'GrantPlayniteRentalAccess' -FixLabel 'Grant Playnite rental access'))
+    }
+}
+else {
+    [void]$checks.Add((New-StatusCheck -Id 'P7' -Name 'Rental write access' -Status 'Fail' -Detail 'Install path unknown' -FixAction 'GrantPlayniteRentalAccess' -FixLabel 'Grant Playnite rental access'))
+}
+
 # P4/P5 + stats
 if ($installDir) {
     try {
@@ -183,10 +281,14 @@ if ($steamPath) {
     $steamDetail = if ($steamSource) { "$steamSource`: $steamPath" } else { $steamPath }
     [void]$checks.Add((New-StatusCheck -Id 'L1' -Name 'Steam client detected' -Status 'Pass' -Detail $steamDetail))
     if ($steamManifestCount -ge 1) {
-        [void]$checks.Add((New-StatusCheck -Id 'L2' -Name 'Steam games on disk' -Status 'Pass' -Detail "$steamManifestCount appmanifest files"))
+        $diskDetail = "$steamManifestCount appmanifest files"
+        if ($steamLibraryStats -and $steamLibraryStats.LibrariesMounted -gt 1) {
+            $diskDetail = "$steamManifestCount appmanifest files across $($steamLibraryStats.LibrariesMounted) mounted libraries (primary=$($steamLibraryStats.Primary))"
+        }
+        [void]$checks.Add((New-StatusCheck -Id 'L2' -Name 'Steam games on disk' -Status 'Pass' -Detail $diskDetail))
     }
     else {
-        [void]$checks.Add((New-StatusCheck -Id 'L2' -Name 'Steam games on disk' -Status 'Fail' -Detail '0 appmanifest files' -FixAction 'UpdateLibraries' -FixLabel 'Update Libraries'))
+        [void]$checks.Add((New-StatusCheck -Id 'L2' -Name 'Steam games on disk' -Status 'Fail' -Detail '0 appmanifest files on mounted Steam libraries' -FixAction 'UpdateLibraries' -FixLabel 'Update Libraries'))
     }
 
     if ($steamManifestCount -ge 1) {
@@ -194,7 +296,7 @@ if ($steamPath) {
             [void]$checks.Add((New-StatusCheck -Id 'L3' -Name 'Steam games stored in Playnite' -Status 'Pass' -Detail "$($stats.SteamGames) Steam games in games.db"))
         }
         else {
-            [void]$checks.Add((New-StatusCheck -Id 'L3' -Name 'Steam games stored in Playnite' -Status 'Fail' -Detail "0 Steam games in games.db ($steamManifestCount on disk)" -FixAction 'UpdateLibraries' -FixLabel 'Update Libraries'))
+            [void]$checks.Add((New-StatusCheck -Id 'L3' -Name 'Steam games stored in Playnite' -Status 'Fail' -Detail "0 Steam games in games.db ($steamManifestCount on mounted libraries)" -FixAction 'UpdateLibraries' -FixLabel 'Update Libraries'))
         }
 
         $logOk = Test-LogContainsImportFinished -LogPaths @(
@@ -208,14 +310,18 @@ if ($steamPath) {
             [void]$checks.Add((New-StatusCheck -Id 'L4' -Name 'Library scan completed' -Status 'Fail' -Detail 'No import-finished line in logs' -FixAction 'UpdateLibraries' -FixLabel 'Update Libraries'))
         }
 
+        # Align Playnite Steam count with ALL mounted Steam libraries (not only primary steamapps).
         if ($stats.SteamGames -ge 1 -and $stats.SteamGames -le $steamManifestCount) {
-            [void]$checks.Add((New-StatusCheck -Id 'L7' -Name 'Scan vs storage alignment' -Status 'Pass' -Detail "$($stats.SteamGames) Playnite / $steamManifestCount disk"))
+            [void]$checks.Add((New-StatusCheck -Id 'L7' -Name 'Scan vs storage alignment' -Status 'Pass' -Detail "$($stats.SteamGames) Playnite / $steamManifestCount on mounted libraries"))
         }
         elseif ($stats.SteamGames -lt 1) {
             [void]$checks.Add((New-StatusCheck -Id 'L7' -Name 'Scan vs storage alignment' -Status 'Fail' -Detail 'No Steam games in Playnite' -FixAction 'UpdateLibraries' -FixLabel 'Update Libraries'))
         }
+        elseif ($steamLibraryStats -and $steamLibraryStats.LibrariesOffline -gt 0) {
+            [void]$checks.Add((New-StatusCheck -Id 'L7' -Name 'Scan vs storage alignment' -Status 'Pass' -Detail "$($stats.SteamGames) Playnite / $steamManifestCount mounted ($($steamLibraryStats.LibrariesOffline) Steam libraries offline)" -Required $false))
+        }
         else {
-            [void]$checks.Add((New-StatusCheck -Id 'L7' -Name 'Scan vs storage alignment' -Status 'Warn' -Detail "$($stats.SteamGames) Playnite vs $steamManifestCount disk" -Required $false))
+            [void]$checks.Add((New-StatusCheck -Id 'L7' -Name 'Scan vs storage alignment' -Status 'Warn' -Detail "$($stats.SteamGames) Playnite vs $steamManifestCount on mounted libraries" -Required $false))
         }
     }
 }
@@ -256,7 +362,8 @@ if (Test-Path -LiteralPath $allowPath) {
                     [void]$checks.Add((New-StatusCheck -Id 'A4' -Name 'Desktop games in library' -Status 'Pass' -Detail "$desktopMatches of $($allow.Count) allowlisted exes matched" -Required $false))
                 }
                 else {
-                    [void]$checks.Add((New-StatusCheck -Id 'A4' -Name 'Desktop games in library' -Status 'Warn' -Detail "0 of $($allow.Count) allowlisted exes matched" -FixAction 'ImportDesktopApps' -FixLabel 'Import Desktop Apps' -Required $false))
+                    # Desktop import is optional (Full Setup can skip it). Do not warn when none are imported.
+                    [void]$checks.Add((New-StatusCheck -Id 'A4' -Name 'Desktop games in library' -Status 'Skip' -Detail "0 of $($allow.Count) allowlisted exes in Playnite (desktop import skipped or not run — optional)" -FixAction 'ImportDesktopApps' -FixLabel 'Import Desktop Apps' -Required $false))
                 }
             }
         }
@@ -274,25 +381,80 @@ else {
 
 # Sunshine S*
 $sunshineConfig = Get-SunshineConfigDir
-$svc = Get-Service -Name 'gpu-sunshine' -ErrorAction SilentlyContinue
-if ($svc -and $svc.Status -eq 'Running') {
-    [void]$checks.Add((New-StatusCheck -Id 'S1' -Name 'Sunshine service' -Status 'Pass' -Detail 'gpu-sunshine running'))
-}
-else {
-    [void]$checks.Add((New-StatusCheck -Id 'S1' -Name 'Sunshine service' -Status 'Fail' -Detail 'gpu-sunshine not running' -FixAction 'RestartSunshine' -FixLabel 'Restart Sunshine (Service)'))
+$sunshinePort = 47990
+
+function Test-SunshineTcpPortOpen {
+    param([int]$Port = 47990)
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $async = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        $ok = $async.AsyncWaitHandle.WaitOne(2000, $false)
+        if (-not $ok) {
+            $client.Close()
+            return $false
+        }
+        $client.EndConnect($async)
+        $client.Close()
+        return $true
+    }
+    catch {
+        return $false
+    }
 }
 
-try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-    $resp = Invoke-WebRequest -Uri 'https://localhost:47990/' -UseBasicParsing -TimeoutSec 5
-    [void]$checks.Add((New-StatusCheck -Id 'S2' -Name 'Sunshine HTTP' -Status 'Pass' -Detail "HTTP $($resp.StatusCode)"))
+function Get-SunshineHttpsProbeStatus {
+    param([int]$Port = 47990)
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        try {
+            $code = & curl.exe -k -s -o NUL -w '%{http_code}' --connect-timeout 3 --max-time 5 "https://127.0.0.1:${Port}/" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $code -match '^\d{3}$') {
+                return [int]$code
+            }
+        }
+        catch { }
+    }
+    # Fallback: TCP only (Invoke-WebRequest often fails on Sunshine self-signed cert in PS 5.1)
+    if (Test-SunshineTcpPortOpen -Port $Port) { return 0 }
+    return -1
 }
-catch {
-    [void]$checks.Add((New-StatusCheck -Id 'S2' -Name 'Sunshine HTTP' -Status 'Fail' -Detail $_.Exception.Message -FixAction 'StartSunshineSession' -FixLabel 'Start Sunshine In Session'))
+
+$sunshineServiceNames = @('gpu-sunshine', 'SunshineService', 'sunshinesvc')
+$runningSunshineSvcs = @(
+    foreach ($name in $sunshineServiceNames) {
+        $s = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($s -and $s.Status -eq 'Running') { $s.Name }
+    }
+)
+$sunshineProc = Get-Process -Name 'sunshine' -ErrorAction SilentlyContinue | Select-Object -First 1
+$portOpen = Test-SunshineTcpPortOpen -Port $sunshinePort
+
+if ($runningSunshineSvcs.Count -gt 0) {
+    [void]$checks.Add((New-StatusCheck -Id 'S1' -Name 'Sunshine service' -Status 'Pass' -Detail ("Running: {0}" -f ($runningSunshineSvcs -join ', '))))
 }
-finally {
-    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $null
+elseif ($sunshineProc -or $portOpen) {
+    $detail = if ($sunshineProc) {
+        "gpu-sunshine stopped (OK); sunshine.exe PID $($sunshineProc.Id) in session (port $sunshinePort open=$portOpen)"
+    }
+    else {
+        "gpu-sunshine stopped (OK); HTTPS port $sunshinePort is listening (in-session Sunshine)"
+    }
+    [void]$checks.Add((New-StatusCheck -Id 'S1' -Name 'Sunshine service' -Status 'Pass' -Detail $detail -Required $false))
+}
+else {
+    [void]$checks.Add((New-StatusCheck -Id 'S1' -Name 'Sunshine service' -Status 'Fail' -Detail 'No Sunshine service/process and port 47990 closed' -FixAction 'StartSunshineSession' -FixLabel 'Start Sunshine In Session'))
+}
+
+$httpCode = Get-SunshineHttpsProbeStatus -Port $sunshinePort
+if ($httpCode -ge 200 -and $httpCode -lt 500) {
+    # 401 = UI up but unauthenticated — healthy for NextGPU hosts
+    [void]$checks.Add((New-StatusCheck -Id 'S2' -Name 'Sunshine HTTP' -Status 'Pass' -Detail "HTTPS localhost:${sunshinePort} -> HTTP $httpCode"))
+}
+elseif ($httpCode -eq 0 -and $portOpen) {
+    [void]$checks.Add((New-StatusCheck -Id 'S2' -Name 'Sunshine HTTP' -Status 'Pass' -Detail "Port $sunshinePort open (curl unavailable; TCP OK)"))
+}
+else {
+    [void]$checks.Add((New-StatusCheck -Id 'S2' -Name 'Sunshine HTTP' -Status 'Fail' -Detail "HTTPS localhost:${sunshinePort} unreachable" -FixAction 'StartSunshineSession' -FixLabel 'Start Sunshine In Session'))
 }
 
 $appsJson = Join-Path $sunshineConfig 'apps.json'
@@ -385,6 +547,62 @@ else {
     [void]$checks.Add((New-StatusCheck -Id 'O1' -Name 'Everything available' -Status 'Warn' -Detail 'es.exe not reachable' -FixAction 'ImportDesktopApps' -FixLabel 'Import Desktop Apps' -Required $false))
 }
 
+# T1 — Playnite logon scheduled task (NextGPU.Launcher --play-as-steam-user → Playnite as nextGPU-steam)
+$playniteLogonTaskName = 'nextGPU-PlayniteLogon'
+if (-not [string]::IsNullOrWhiteSpace($installDir)) {
+    $expectedExe = Join-Path $installDir 'Playnite.DesktopApp.exe'
+    $task = Get-ScheduledTask -TaskName $playniteLogonTaskName -ErrorAction SilentlyContinue
+    if (-not $task) {
+        [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Fail' -Detail "Scheduled task '$playniteLogonTaskName' not registered" -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task'))
+    }
+    elseif (-not $task.Settings.Enabled) {
+        [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Fail' -Detail "Task '$playniteLogonTaskName' is disabled" -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task'))
+    }
+    else {
+        $actions = @($task.Actions)
+        $actionPaths = @($actions | ForEach-Object { $_.Execute }) -join ';'
+        $actionArgs = @($actions | ForEach-Object { $_.Arguments }) -join ' '
+        $state = if ($task.State) { $task.State.ToString() } else { 'Ready' }
+
+        # Current design: Limited current user → NextGPU.Launcher --play-as-steam-user → Playnite as nextGPU-steam.
+        $isSteamUserViaLauncher = (
+            ($actionPaths -like '*NextGPU.Launcher.exe*') -and
+            ($actionArgs -match '(?i)--play-as-steam-user') -and
+            (
+                ($actionArgs -like '*Playnite.DesktopApp.exe*') -or
+                ($actionArgs -like "*$expectedExe*")
+            )
+        )
+        # Legacy Admin elevate path.
+        $isElevateViaLauncher = (
+            ($actionPaths -like '*NextGPU.Launcher.exe*') -and
+            ($actionArgs -match '(?i)--play-elevated') -and
+            (
+                ($actionArgs -like '*Playnite.DesktopApp.exe*') -or
+                ($actionArgs -like "*$expectedExe*")
+            )
+        )
+        # Legacy: task executed Playnite.DesktopApp.exe directly.
+        $isDirectPlaynite = ($actionPaths -like '*Playnite.DesktopApp.exe*')
+
+        if ($isSteamUserViaLauncher) {
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Pass' -Detail "$playniteLogonTaskName ($state) -> NextGPU.Launcher --play-as-steam-user -> $expectedExe (as nextGPU-steam)"))
+        }
+        elseif ($isElevateViaLauncher) {
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Warn' -Detail "$playniteLogonTaskName ($state) still uses --play-elevated (NextGPU-Admin). Re-register for nextGPU-steam." -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task' -Required $false))
+        }
+        elseif ($isDirectPlaynite) {
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Warn' -Detail "$playniteLogonTaskName ($state) targets Playnite directly (legacy). Prefer NextGPU.Launcher --play-as-steam-user." -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task' -Required $false))
+        }
+        else {
+            [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Fail' -Detail "Task should run NextGPU.Launcher.exe --play-as-steam-user targeting Playnite (got: $actionPaths $actionArgs)" -FixAction 'RegisterPlayniteLogonTask' -FixLabel 'Register Playnite Logon Task'))
+        }
+    }
+}
+else {
+    [void]$checks.Add((New-StatusCheck -Id 'T1' -Name 'Playnite logon task' -Status 'Skip' -Detail 'Install path unknown' -Required $false))
+}
+
 $setupLog = Join-Path $scriptRoot 'Setup-PlayniteSteam.log'
 if (Test-Path -LiteralPath $setupLog) {
     $hasError = Select-String -LiteralPath $setupLog -Pattern '\[ERROR\]' -Quiet -ErrorAction SilentlyContinue
@@ -397,13 +615,39 @@ if (Test-Path -LiteralPath $setupLog) {
 }
 
 if ($installDir) {
-    $steamExt = Test-PlayniteLibraryExtensionInstalled -InstallDir $installDir -ExtensionId 'Crc32_FolderExtension' -PluginId $script:PlayniteSteamPluginId
-    $epicExt = Test-PlayniteLibraryExtensionInstalled -InstallDir $installDir -ExtensionId 'Crc32_FolderExtension_Epic' -PluginId $script:PlayniteEpicPluginId
+    # Real extension folder Ids (from config\playnite\builtin-library-extensions.json + NextGPU Steam build).
+    # Old verify used Crc32_FolderExtension* which never matched → false Warn.
+    $steamExt = (
+        (Test-PlayniteLibraryExtensionInstalled -InstallDir $installDir -ExtensionId 'SteamLibrary_NextGPU' -PluginId $script:PlayniteSteamPluginId) -or
+        (Test-PlayniteLibraryExtensionInstalled -InstallDir $installDir -ExtensionId 'SteamLibrary_Builtin' -PluginId $script:PlayniteSteamPluginId)
+    )
+    $epicExt = Test-PlayniteLibraryExtensionInstalled -InstallDir $installDir -ExtensionId 'EpicGamesLibrary_Builtin' -PluginId $script:PlayniteEpicPluginId
+
+    # games.db already has Steam rows ⇒ Steam library plugin is effectively present
+    if (-not $steamExt -and $stats.SteamGames -ge 1) {
+        $steamExt = $true
+    }
+    if (-not $epicExt -and $stats.EpicGames -ge 1) {
+        $epicExt = $true
+    }
+
+    $steamLabel = if ($steamExt) {
+        if (Test-Path -LiteralPath (Join-Path $installDir 'Extensions\SteamLibrary_NextGPU\extension.yaml')) { 'SteamLibrary_NextGPU' }
+        elseif (Test-Path -LiteralPath (Join-Path $installDir 'Extensions\SteamLibrary_Builtin\extension.yaml')) { 'SteamLibrary_Builtin' }
+        else { 'Steam (plugin/games.db)' }
+    } else { 'missing' }
+
+    $epicLabel = if ($epicExt) { 'EpicGamesLibrary_Builtin' } else { 'missing' }
+
     if ($steamExt -and $epicExt) {
-        [void]$checks.Add((New-StatusCheck -Id 'O3' -Name 'Steam/Epic extensions' -Status 'Pass' -Detail 'Steam and Epic .pext installed' -Required $false))
+        [void]$checks.Add((New-StatusCheck -Id 'O3' -Name 'Steam/Epic extensions' -Status 'Pass' -Detail "Steam=$steamLabel; Epic=$epicLabel" -Required $false))
+    }
+    elseif ($steamExt -and -not $epicExt -and $epicManifestCount -lt 1) {
+        # Epic extension optional when no Epic games on disk
+        [void]$checks.Add((New-StatusCheck -Id 'O3' -Name 'Steam/Epic extensions' -Status 'Pass' -Detail "Steam=$steamLabel; Epic not installed (no Epic manifests on disk)" -Required $false))
     }
     else {
-        [void]$checks.Add((New-StatusCheck -Id 'O3' -Name 'Steam/Epic extensions' -Status 'Warn' -Detail "Steam=$steamExt Epic=$epicExt" -FixAction 'RerunSetupSkipInstall' -FixLabel 'Re-run Setup (Skip Install)' -Required $false))
+        [void]$checks.Add((New-StatusCheck -Id 'O3' -Name 'Steam/Epic extensions' -Status 'Warn' -Detail "Steam=$steamLabel; Epic=$epicLabel" -FixAction 'RerunSetupSkipInstall' -FixLabel 'Re-run Setup (Skip Install)' -Required $false))
     }
 }
 

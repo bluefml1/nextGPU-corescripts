@@ -102,12 +102,19 @@ function Set-DefaultUserShutdownExplorerPolicy {
     param([Parameter(Mandatory)][string]$HiveName)
 
     $explorerKey = "$HiveName\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
-    foreach ($valueName in @('NoClose', 'NoStartMenuSubItems')) {
+    $systemKey = "$HiveName\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+    foreach ($pair in @(
+            @{ Key = $explorerKey; Name = 'NoClose' },
+            @{ Key = $explorerKey; Name = 'NoStartMenuSubItems' },
+            @{ Key = $explorerKey; Name = 'NoLogoff' },
+            @{ Key = $explorerKey; Name = 'StartMenuLogOff' },
+            @{ Key = $systemKey; Name = 'NoLogoff' }
+        )) {
         $result = Invoke-RegExe -RegArguments @(
-            'add', $explorerKey, '/v', $valueName, '/t', 'REG_DWORD', '/d', '1', '/f'
+            'add', $pair.Key, '/v', $pair.Name, '/t', 'REG_DWORD', '/d', '1', '/f'
         )
         if ($result.ExitCode -ne 0) {
-            throw "reg add failed for ${explorerKey}\${valueName}: $($result.Output)"
+            throw "reg add failed for $($pair.Key)\$($pair.Name): $($result.Output)"
         }
     }
 }
