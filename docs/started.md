@@ -167,7 +167,7 @@ Setup installs rclone/WinFsp, AWS config, publishes scripts, registers **ensure 
 ### Notes
 
 - [`README.md`](README.md): Detailed reference for setup phases, services, scheduled tasks, status flags, logs, dependencies, and troubleshooting. (`register-machine.md` is a copy of it.)
-- [`setup-beginer.md`](setup-beginer.md), [`machine-setup-beginer.md`](machine-setup-beginer.md), [`machine-setup-guide.md`](machine-setup-guide.md): Step-by-step host setup guides.
+- [`setup-beginer.md`](setup-beginer.md): Step-by-step host setup guide (screenshots).
 
 ## Files Created At Runtime
 

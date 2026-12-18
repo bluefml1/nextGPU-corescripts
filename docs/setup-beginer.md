@@ -1,6 +1,6 @@
-# nextGPU Setup (Beginner — Visual Guide)
+﻿# nextGPU Setup (Beginner — Visual Guide)
 
-> Screenshot walkthrough. Full explanations and troubleshooting: [machine-setup-beginer.md](machine-setup-beginer.md)
+> Screenshot walkthrough for first-time host setup.
 
 **Start here if you want pictures for every click.** Time estimate: 1–2 hours including reboots.
 
@@ -75,7 +75,6 @@ Driver installs can fail or hang when Windows Firewall is on.
 
 ![NVIDIA App — Graphics → Global Settings](images/setup-beginer/nvidia-app-global-settings.png)
 
-Details: [machine-setup-beginer.md#nvidia-driver-and-settings-before-the-controller](machine-setup-beginer.md#nvidia-driver-and-settings-before-the-controller)
 
 ### Have these ready before Step 4 (RegisterMachine)
 
@@ -151,7 +150,6 @@ After sign-in you land on **Get Started** with **STEP 01–07** — Guide Steps 
 
 **If it fails:** Re-extract the zip fresh. Fix every `[FAIL]` before continuing.
 
-Details: [machine-setup-beginer.md#step-1-check-the-machine-is-ready](machine-setup-beginer.md#step-1-check-the-machine-is-ready)
 
 ---
 
@@ -200,7 +198,6 @@ Details: [machine-setup-beginer.md#step-1-check-the-machine-is-ready](machine-se
 
 **Shrink fails?** Run `powercfg /h off`, move page file, clear restore points, reboot, retry.
 
-Details: [machine-setup-beginer.md#step-2-prepare-a-drive-for-games](machine-setup-beginer.md#step-2-prepare-a-drive-for-games)
 
 ---
 
@@ -231,7 +228,6 @@ Details: [machine-setup-beginer.md#step-2-prepare-a-drive-for-games](machine-set
 
 **Success:** Selected folders exist on `Z:` (e.g. `Z:\Steam`). No `[FAIL]` in the log.
 
-Details: [machine-setup-beginer.md#step-3-download-the-official-gamesapps](machine-setup-beginer.md#step-3-download-the-official-gamesapps)
 
 ---
 
@@ -261,7 +257,6 @@ Have credentials from [Before you start](#before-you-start) ready.
 
 **Wrong credentials?** Close the console / cancel, then run Step 4 again with corrected values.
 
-Details: [machine-setup-beginer.md#step-4-run-the-main-setup-registermachine](machine-setup-beginer.md#step-4-run-the-main-setup-registermachine)
 
 ---
 
@@ -287,7 +282,6 @@ Details: [machine-setup-beginer.md#step-4-run-the-main-setup-registermachine](ma
 
 **Missing U:?** Controller → **User Storage** → **Diagnose & fix**.
 
-Details: [machine-setup-beginer.md#step-5-set-up-renter-storage-the-u-drive](machine-setup-beginer.md#step-5-set-up-renter-storage-the-u-drive)
 
 ---
 
@@ -301,7 +295,7 @@ In the Controller this is **STEP 06 — Implement PlayNite** (three buttons afte
 
 ![STEP 06 — Implement PlayNite buttons](images/setup-beginer/step06-playnite-buttons.png)
 
-**Buttons on the card:** **1. Run Playnite Setup**, **2. Setup Games & Apps**, **3. Host admin / Clean Session** (opens **Bypass** — admin account, service, Steam ACL, allowlist elevation, Clean Session).
+**Buttons on the card:** **1. Run Playnite Setup**, **2. Setup Games & Apps**, **3. Host admin / Clean Session** (opens **Bypass** — open Security for accounts/service/Steam ACL, then allowlist elevation and Clean Session).
 
 ### 1. Run Playnite Setup
 
@@ -348,38 +342,25 @@ Use this for host layout only — **only for apps NextGPU assigned to this machi
 
 Configure **only apps on your assigned list**. Bypass has four tabs: **Setup**, **Allowlist**, **Clean Session**, **Tools & Logs**.
 
-#### Setup tab — admin account, service, Steam ACL
+#### Setup tab — open Security
 
 ![Bypass Setup tab](images/setup-beginer/bypass-setup-tab.png)
 
-**NextGPU-Admin**
-
-1. Click **Setup NextGPU-Admin**.
-2. Check status:
-   - **User Account: Ready**
-   - **Credential: Stored**
-3. If both are green (normal after Register Machine), click **Cancel** — no password needed.
-4. If either is missing, enter the Register Machine password (12+ characters) → **Create & Store**.
-
-![Setup NextGPU-Admin dialog](images/setup-beginer/bypass-setup-nextgpu-admin-dialog.png)
-
-**NextGPU Service**
-
-- **Status** should read **Running — pipe responsive** (green). Click **Refresh** if unsure.
-- **Smoke Test** — pings the service pipe after changes.
-- **Re-register (repair)** — refreshes service registration if launches fail.
-- **Stop / Restart / Uninstall** — maintenance only; renters need the service running.
-
-**Steam Library ACL**
-
-Run once after Steam games are on disk, then again when you add titles:
+Create users, install NextGPUService, and apply Steam ACL on **Security** (not on Bypass).
 
 | Button | When to use |
 | --- | --- |
-| **Grant ACL NextGPU-Admin for Steam** | First-time setup on this host |
-| **Update ACL for new games** | After installing a new Steam game |
-| **Steam ACL Status** | Check ACL without changing anything |
-| **Revoke ACL NextGPU-Admin for Steam** | Decommission / troubleshooting only |
+| **Open Security → Host (create users & service)** | Accounts + NextGPUService live on Security tab **1. Host** |
+| **Open Security page** | Steam library ACL, disk deny, Playnite ACL, IFEO live on Security tab **2. Steam & session** |
+
+On Security:
+
+1. **1. Host** — Setup NextGPU-Admin, create nextGPU-steam / nextGPU, install NextGPUService, apply UAC, hide lock-screen accounts.
+2. **2. Steam & session** — Grant Steam library ACL, deny nextGPU on game disks, Apply Playnite ACL, Update ACL for new games when needed.
+3. Skip **3. App control** (shown but not available).
+4. **4. Verify** — pre-session verify Pass before admit.
+
+Do **not** look for old Bypass buttons: Grant/Update/Status/Revoke ACL NextGPU-Admin for Steam. Those were removed.
 
 #### Allowlist tab — elevated launches
 
@@ -423,9 +404,8 @@ More detail: [session/clean-session.md](session/clean-session.md)
 
 Quick links: **Open Steam Library Folder**, **Open ProgramData\\nextGPU**, **Open Session Rules Log**, **Open NextGPUService Log**, **Open Admin Setup Log**.
 
-**Bypass success:** NextGPU-Admin Ready + Stored; service **Running — pipe responsive**; Steam ACL granted; **runAsAdmin** set and **Export Admin launches** done for assigned admin titles; Clean Session tasks registered when required.
+**Bypass success:** Security Host + Steam ACL applied; NextGPUService running; **runAsAdmin** set and **Export Admin launches** done for assigned admin titles; Clean Session tasks registered when required.
 
-Details: [machine-setup-beginer.md#step-6-add-games-with-playnite](machine-setup-beginer.md#step-6-add-games-with-playnite)
 
 ---
 
@@ -454,13 +434,12 @@ Details: [machine-setup-beginer.md#step-6-add-games-with-playnite](machine-setup
 
 Reboot once more and recheck streaming, services, and U: drive. When all seven checks pass, the machine is ready to list.
 
-Details: [machine-setup-beginer.md#step-7-final-check-before-going-live](machine-setup-beginer.md#step-7-final-check-before-going-live)
 
 ---
 
 ## If something goes wrong
 
-Find the symptom below. For full detail (VDD `device_id` JSON, log paths, etc.), see [machine-setup-beginer.md#if-something-goes-wrong](machine-setup-beginer.md#if-something-goes-wrong).
+Find the symptom below.
 
 ### Black screen when streaming starts
 
@@ -484,7 +463,7 @@ Find the symptom below. For full detail (VDD `device_id` JSON, log paths, etc.),
 5. Click **Save**, then restart Sunshine from the Controller **Sunshine** page if needed.
 6. Start a new test stream and confirm the picture matches the client's requested resolution.
 
-> Remapping only applies when **Optimize game settings** is enabled in the Moonlight client. If scaling still looks wrong after deleting the row, see [virtual display not showing up](#virtual-display-not-showing-up) in the full guide.
+> Remapping only applies when **Optimize game settings** is enabled in the Moonlight client. If scaling still looks wrong after deleting the row, see [virtual display not showing up](#virtual-display-not-showing-up).
 
 ![Sunshine — delete Resolution Remapping if scaling is wrong](images/setup-beginer/Picture30.png)
 
@@ -496,7 +475,6 @@ Find the symptom below. For full detail (VDD `device_id` JSON, log paths, etc.),
 2. Reboot.
 3. Point Sunshine at the VDD display — find `device_id` in Sunshine logs (`https://localhost:47990` → **Troubleshooting** → **Logs**), paste into **Configuration** → **Audio/Video** → **Display ID**.
 
-Full walkthrough: [machine-setup-beginer.md#manual-fix-point-sunshine-at-the-vdd-display](machine-setup-beginer.md#manual-fix-point-sunshine-at-the-vdd-display)
 
 ### No audio during a stream
 
@@ -550,7 +528,5 @@ Start the **Everything** search tool, let drives index, then re-run import from 
 
 | Topic | Link |
 | ----- | ---- |
-| Full troubleshooting (all symptoms) | [machine-setup-beginer.md#if-something-goes-wrong](machine-setup-beginer.md#if-something-goes-wrong) |
-| Glossary | [machine-setup-beginer.md#glossary](machine-setup-beginer.md#glossary) |
-| Log file locations | [machine-setup-beginer.md#key-logs](machine-setup-beginer.md#key-logs) |
 | Technical reference | [README.md](README.md) |
+| Security setup | [SECURITY-SETUP-GUIDE.md](SECURITY-SETUP-GUIDE.md) |

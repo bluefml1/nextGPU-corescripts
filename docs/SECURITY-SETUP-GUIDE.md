@@ -6,7 +6,8 @@
 | **UI** | NextGPU App → **Security** page |
 | **Decisions** | [SECURITY-HARDENING-DECISIONS.md](SECURITY-HARDENING-DECISIONS.md) |
 
-Apply tabs **in order**: **1 Host → 2 Steam → 3 App control → 4 Verify**.  
+Apply tabs **in order**: **1 Host → 2 Steam → 4 Verify**.  
+Tab **3 App control** is shown but **unavailable** (skip it).  
 Run elevated as an **Administrators** member (e.g. renamed **NextGPU-Authority**). Do **not** use **NextGPU-Admin** for interactive setup.
 
 <!-- SECTION:status -->
@@ -53,11 +54,11 @@ Use Start/Stop/Restart only for ops. Open the dedicated Service page for smoke t
 | Step | Action | Notes |
 | ---- | ------ | ----- |
 | **1.8** | Apply rental UAC policy | Same four UAC values as the working host. UAC is off. Reboot if UAC was on. |
-| **1.11** | Deny interactive/RDP for NextGPU-Admin | `-Apply`: console+RDP deny for elevate account only. Requires **NextGPU-Authority** (or another admin). |
-| **1.11b** | Clear interactive/RDP deny | Recovery / unlock if locked out. |
-| **1.11c** | Show interactive/RDP rights status | Inspect deny/allow lines. |
+| **1.11** | Hide setup accounts on lock screen | `-Apply`: hide NextGPU-Admin / nextGPU-steam / NextGPU-Authority on sign-in. Keeps NextGPU-Admin interactive/RDP so Service elevate works. Requires **NextGPU-Authority** (or another admin). |
+| **1.11b** | Clear lock-screen hide / recovery | Unhide users and restore rights if locked out. |
+| **1.11c** | Show lock-screen / RDP / shutdown status | Inspect USER_RIGHTS and SpecialAccounts. |
 
-**Done when:** Service running, UAC chip Pass (or near); NextGPU-Admin cannot interactive/RDP (Authority can).
+**Done when:** Service running, UAC chip Pass (or near); setup accounts hidden on the lock screen (Authority still usable for ops).
 <!-- /SECTION:host -->
 
 <!-- SECTION:steam -->
@@ -68,10 +69,10 @@ Goal: Steam runs as **nextGPU-steam**; renter has no useful library rights. Next
 | Step | Action | Notes |
 | ---- | ------ | ----- |
 | **2.1** | Create nextGPU-steam | Skip if already done in 1.2. |
-| **2.2** | Grant Steam library ACL | Modify for steam user; deny write for `nextGPU`; deny new folders on `common`. ACL on large libraries can take a long time. Does not deny disks. |
+| **2.2** | Grant Steam library ACL | Denies NextGPUSteam write on `libraryfolders.vdf` and create on `steamapps\common`. Leaves existing game-folder permissions. Does not deny disks. |
 | **2.2b** | Deny nextGPU on game disks | Fast drive-root deny for `NextGPURestricted`. Skips `C:` and renter storage `U:`. |
 | **2.2c** | Apply Playnite ACL | NextGPUSteam Modify on the Playnite folder. NextGPURestricted denied Write/Delete. Users permissions stay unchanged. |
-| **2.3** | Isolate profiles | Cross-profile deny between `nextGPU` and `nextGPU-steam`. |
+| **2.3** | Update ACL for new games | Ops re-apply of the NextGPUSteam new-library / new-game denies. |
 | **2.4** | Start Steam as nextGPU-steam | Smoke: Steam UI without Admin. |
 | **2.5** | Show session AppID | Reads `%ProgramData%\nextGPU\session-appid.txt`. |
 | **2.6** | Clear session AppID | Unbind gate between rentals. |
@@ -130,8 +131,8 @@ Open the verify log if 4.1 fails. Fix Host/Steam/App control, then re-run 4.1 un
 | Account | Role | Interactive RDP | Notes |
 | ------- | ---- | --------------- | ----- |
 | **nextGPU** | Renter | Yes | Restricted group; AppLocker/CLM target |
-| **nextGPU-steam** | Steam UI / update | Prefer no desktop | Library Modify; not in NextGPURestricted |
-| **NextGPU-Admin** | Service elevate | **No** after 1.11 Apply | Deny interactive+RDP; AppLocker may still Deny shells |
+| **nextGPU-steam** | Steam UI / update | Prefer no desktop | NextGPUSteam group; not in NextGPURestricted |
+| **NextGPU-Admin** | Service elevate | Allowed; **hidden** after 1.11 | Interactive stays for CreateProcessWithLogonW; AppLocker may still Deny shells |
 | **Administrators** (e.g. Authority) | Ops setup | Yes | AppLocker Allow=* |
 
 ## Related docs

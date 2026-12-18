@@ -60,7 +60,6 @@ const css = `
 const requested = process.argv.slice(2);
 const allGuides = [
   { input: 'setup-beginer.md', output: 'setup-beginer.pdf' },
-  { input: 'machine-setup-beginer.md', output: 'machine-setup-beginer.pdf' },
 ];
 const guides = requested.length
   ? allGuides.filter((g) => requested.includes(g.input) || requested.includes(g.output))

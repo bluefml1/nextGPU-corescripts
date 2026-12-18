@@ -7,7 +7,7 @@ The **primary entry point** is the root launcher `RegisterMachine_Beta.bat`. Run
 Related docs:
 
 - [`started.md`](started.md) — fast orientation and script map
-- [`setup-beginer.md`](setup-beginer.md) / [`machine-setup-beginer.md`](machine-setup-beginer.md) / [`machine-setup-guide.md`](machine-setup-guide.md) — step-by-step host setup
+- [`setup-beginer.md`](setup-beginer.md) — step-by-step host setup (screenshots)
 - [`nextgpu-app/README.md`](nextgpu-app/README.md) — NextGPU controller app and `NextGPUService`
 - [`playnitewatcher/README.md`](playnitewatcher/README.md) — PlayNite library and Sunshine app export
 - [`session/clean-session.md`](session/clean-session.md) — Clean Session folder rules
