@@ -1394,7 +1394,8 @@ echo [*] Sunshine restarted with VDD display settings.
 exit /b 0
 
 :: ---------------------------------------------------------------------------
-:: set_sunshine_creds: unique per-host Web UI password via Lock-SunshineSecurity.ps1
+:: set_sunshine_creds: shared Web UI password bluefml1 / letmeinpls
+:: via Lock-SunshineSecurity.ps1 (also ACL-locks Sunshine folders + cred store).
 :: require sunshine_state.json (real UI password store) + HTTP 200 on /api/apps.
 :: PEMs under config\credentials are TLS only — not enough for login.
 :: ---------------------------------------------------------------------------
@@ -1409,7 +1410,7 @@ set "SUN_CREDS_TRY=0"
 
 :set_sunshine_creds_try
 set /a SUN_CREDS_TRY+=1
-echo [*] Setting unique Sunshine Web UI credentials ^(attempt !SUN_CREDS_TRY!^)
+echo [*] Setting Sunshine Web UI credentials bluefml1 ^(attempt !SUN_CREDS_TRY!^)
 net stop SunshineService >nul 2>&1
 sc stop SunshineService >nul 2>&1
 taskkill /f /im sunshine.exe >nul 2>&1

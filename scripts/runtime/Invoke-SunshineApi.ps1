@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Call a Sunshine HTTPS API with the per-host DPAPI Web UI credential.
+  Call a Sunshine HTTPS API with the shared Web UI credentials (bluefml1 / letmeinpls).
 #>
 param(
     [Parameter(Mandatory)][string]$Path,
@@ -10,15 +10,24 @@ param(
     [string]$OutFile = ''
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Security
+$user = 'bluefml1'
+$pass = 'letmeinpls'
 $store = Join-Path $env:ProgramData 'nextGPU\sunshine-webui.cred'
-$prot = [System.IO.File]::ReadAllBytes($store)
-$plain = [System.Text.Encoding]::UTF8.GetString(
-    [System.Security.Cryptography.ProtectedData]::Unprotect(
-        $prot, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine))
-$lines = $plain -split "`n"
-$user = $lines[0].Trim()
-$pass = $lines[1].Trim()
+if (Test-Path -LiteralPath $store) {
+    try {
+        Add-Type -AssemblyName System.Security
+        $prot = [System.IO.File]::ReadAllBytes($store)
+        $plain = [System.Text.Encoding]::UTF8.GetString(
+            [System.Security.Cryptography.ProtectedData]::Unprotect(
+                $prot, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine))
+        $lines = $plain -split "`n"
+        if ($lines.Count -ge 2 -and $lines[0].Trim() -and $lines[1].Trim()) {
+            $user = $lines[0].Trim()
+            $pass = $lines[1].Trim()
+        }
+    }
+    catch { }
+}
 $curl = @(
     '-k', '-u', "${user}:${pass}", '-X', $Method, '-s', '--max-time', '30',
     "https://localhost:47990$Path"

@@ -11,14 +11,7 @@ The root folder exposes the main launchers:
 
 Detailed docs live in [`docs/README.md`](docs/README.md) (full reference: setup phases, services, scheduled tasks, status flags, logs) and [`docs/started.md`](docs/started.md) (orientation and script map).
 
-**First-time host setup (beginner):**
-
-| Guide | Use when |
-| ----- | -------- |
-| [`docs/setup-beginer.md`](docs/setup-beginer.md) | Screenshot walkthrough — open this in the repo for inline images |
-| [`docs/machine-setup-beginer.md`](docs/machine-setup-beginer.md) | Same flow with full explanations and troubleshooting |
-
-Both guides reference screenshots under `docs/images/setup-beginer/` (included in the repo).
+**First-time host setup (beginner):** [`docs/setup-beginer.md`](docs/setup-beginer.md) — screenshot walkthrough (images under `docs/images/setup-beginer/`).
 
 ## Repo Layout
 

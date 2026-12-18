@@ -2,7 +2,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Restore Sunshine Web UI credentials as a unique per-host secret (not a fleet password).
+  Restore Sunshine Web UI credentials to the shared fleet password (bluefml1 / letmeinpls).
 #>
 param([switch]$AclOnly)
 

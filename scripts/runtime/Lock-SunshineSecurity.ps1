@@ -2,7 +2,12 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  A9: Unique Sunshine Web UI credentials per host + ACL lock on Sunshine config/install.
+  A9: Lock Sunshine config/install ACLs and ensure shared Web UI credentials (bluefml1 / letmeinpls).
+
+.DESCRIPTION
+  Rental ops accept a shared Sunshine Web UI password. -RotateCredentials sets the fleet
+  username/password (not a unique per-host secret) and stores a copy under ProgramData for
+  helpers / Security chip. Use -AclOnly to harden folders without changing the password.
 #>
 param(
     [switch]$RotateCredentials,
@@ -15,6 +20,9 @@ Add-Type -AssemblyName System.Security
 $logDir = Join-Path $env:ProgramData 'nextGPU\logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir 'security-sunshine.log'
+
+$FleetUser = 'bluefml1'
+$FleetPassword = 'letmeinpls'
 
 function Write-SecLog([string]$m) {
     $line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m
@@ -45,20 +53,38 @@ function Set-AdminSystemAcl([string]$Path) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function New-RandomPassword([int]$Length = 24) {
-    $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%'
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    $bytes = New-Object byte[] $Length
-    $rng.GetBytes($bytes)
-    -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+function Save-FleetCredStore {
+    param(
+        [Parameter(Mandatory)][string]$User,
+        [Parameter(Mandatory)][string]$Password
+    )
+
+    $storeDir = Join-Path $env:ProgramData 'nextGPU'
+    New-Item -ItemType Directory -Force -Path $storeDir | Out-Null
+    $store = Join-Path $storeDir 'sunshine-webui.cred'
+    $plain = "{0}`n{1}" -f $User, $Password
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($plain)
+    $prot = [System.Security.Cryptography.ProtectedData]::Protect(
+        $bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+    [System.IO.File]::WriteAllBytes($store, $prot)
+    $acl = Get-Acl -LiteralPath $store
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+        $id = New-Object System.Security.Principal.SecurityIdentifier($sid)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $id, 'FullControl', 'None', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $store -AclObject $acl
+    return $store
 }
 
 $roots = @(Get-SunshineRoots)
+$credStore = Join-Path $env:ProgramData 'nextGPU\sunshine-webui.cred'
 if ($StatusOnly) {
     if ($roots.Count -eq 0) { Write-Host 'FAIL: Sunshine install not found'; exit 1 }
     foreach ($r in $roots) { Write-Host "OK: $r" }
-    $credStore = Join-Path $env:ProgramData 'nextGPU\sunshine-webui.cred'
-    if (Test-Path -LiteralPath $credStore) { Write-Host 'OK: unique cred store present' } else { Write-Host 'WARN: no unique cred store yet' }
+    if (Test-Path -LiteralPath $credStore) { Write-Host "OK: cred store present ($FleetUser fleet password)" }
+    else { Write-Host 'WARN: no cred store yet' }
     exit 0
 }
 
@@ -73,39 +99,22 @@ foreach ($r in $roots) {
     Write-SecLog "ACL locked: $r"
 }
 
-if (-not $AclOnly -and ($RotateCredentials -or -not (Test-Path (Join-Path $env:ProgramData 'nextGPU\sunshine-webui.cred')))) {
-    $user = 'ng-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
-    $pass = New-RandomPassword 28
+if (-not $AclOnly -and ($RotateCredentials -or -not (Test-Path -LiteralPath $credStore))) {
     $exeCandidates = @(
         (Join-Path ${env:ProgramFiles} 'Sunshine\sunshine.exe'),
         (Join-Path ${env:ProgramFiles(x86)} 'Sunshine\sunshine.exe')
     )
     $exe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if ($exe) {
-        & $exe --creds $user $pass
-        $storeDir = Join-Path $env:ProgramData 'nextGPU'
-        New-Item -ItemType Directory -Force -Path $storeDir | Out-Null
-        $store = Join-Path $storeDir 'sunshine-webui.cred'
-        $plain = "{0}`n{1}" -f $user, $pass
-        $bytes = [System.Text.Encoding]::UTF8.GetBytes($plain)
-        $prot = [System.Security.Cryptography.ProtectedData]::Protect(
-            $bytes, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
-        [System.IO.File]::WriteAllBytes($store, $prot)
-        # ACL store: SYSTEM + Admins only
-        $acl = Get-Acl -LiteralPath $store
-        $acl.SetAccessRuleProtection($true, $false)
-        foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
-            $id = New-Object System.Security.Principal.SecurityIdentifier($sid)
-            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
-                $id, 'FullControl', 'None', 'None', 'Allow')))
-        }
-        Set-Acl -LiteralPath $store -AclObject $acl
-        Write-SecLog "Rotated Sunshine Web UI creds user=$user (password in DPAPI store)"
-        Write-Host "Sunshine Web UI user: $user"
-        Write-Host "Password stored (DPAPI LocalMachine): $store"
+        & $exe --creds $FleetUser $FleetPassword
+        $store = Save-FleetCredStore -User $FleetUser -Password $FleetPassword
+        Write-SecLog "Sunshine Web UI creds set user=$FleetUser (fleet password; store=$store)"
+        Write-Host "Sunshine Web UI user: $FleetUser"
+        Write-Host "Password: $FleetPassword"
+        Write-Host "Credential store (DPAPI LocalMachine): $store"
     }
     else {
-        Write-SecLog 'WARN: sunshine.exe not found; creds not rotated'
+        Write-SecLog 'WARN: sunshine.exe not found; creds not set'
     }
 }
 
